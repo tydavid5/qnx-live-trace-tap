@@ -20,6 +20,8 @@ streaming.
 
 import argparse
 import json
+import math
+import os
 import sys
 
 from .parser import StreamingParser
@@ -92,6 +94,8 @@ def _print_budget(budget):
 
 def _write_output(text, export_file):
     if export_file:
+        parent = os.path.dirname(os.path.abspath(export_file))
+        os.makedirs(parent, exist_ok=True)
         with open(export_file, "w", encoding="utf-8") as handle:
             handle.write(text)
             if not text.endswith("\n"):
@@ -113,8 +117,8 @@ def main(argv=None):
                       help="use the bundled synthetic trace")
     args.add_argument("--serve", action="store_true",
                       help="start the dashboard server")
-    args.add_argument("--port", type=int, default=8765,
-                      help="dashboard port (default 8765)")
+    args.add_argument("--port", type=int, default=None,
+                      help="dashboard port (default 8765, needs --serve)")
     args.add_argument("--threshold-us", type=float, default=1000.0,
                       help="dispatch latency breach line in us (default 1000)")
     args.add_argument("--json", action="store_true",
@@ -138,6 +142,43 @@ def main(argv=None):
                       help="print the breach diagnosis")
     opts = args.parse_args(argv)
 
+    # Numeric flags must be finite and in range. argparse happily
+    # accepts nan/inf/negative floats, which used to produce nonsense
+    # output (and invalid JSON) instead of an error.
+    def _check_number(flag, value, minimum, exclusive=False):
+        if value is None:
+            return
+        bad = not math.isfinite(value) or (
+            value <= minimum if exclusive else value < minimum)
+        if bad:
+            bound = "greater than" if exclusive else "at least"
+            args.error(f"{flag} must be a finite number {bound} "
+                       f"{minimum:g}, got {value!r}")
+
+    _check_number("--threshold-us", opts.threshold_us, 0)
+    _check_number("--budget-us", opts.budget_us, 0, exclusive=True)
+    _check_number("--exec-us", opts.exec_us, 0)
+    _check_number("--alert-p99-us", opts.alert_p99_us, 0)
+    if opts.port is not None:
+        if not opts.serve:
+            args.error("the port flag needs --serve")
+        if not 1 <= opts.port <= 65535:
+            args.error(f"--port must be between 1 and 65535, "
+                       f"got {opts.port}")
+    if opts.input is not None and not opts.input.strip():
+        args.error("--input needs a file path, or - for stdin")
+    if opts.sample and opts.input is not None:
+        args.error("--sample and --input are different sources, "
+                   "pick one")
+    if opts.compare and (opts.sample or opts.input is not None):
+        args.error("comparison reads two saved runs, it takes no "
+                   "trace source")
+    if opts.serve and (opts.json or opts.export or opts.export_file
+                       or opts.save_run or opts.diagnose
+                       or opts.budget_us is not None
+                       or opts.alert_p99_us is not None):
+        args.error("the dashboard server takes only a source, "
+                   "--port, and --threshold-us")
     if opts.export_file and not opts.export and not opts.compare:
         args.error("the export file flag needs an export format")
     if opts.exec_us is not None and opts.budget_us is None:
@@ -151,10 +192,23 @@ def main(argv=None):
                          or opts.alert_p99_us is not None):
         args.error("comparison only takes an optional JSON export")
 
+    try:
+        return _run(opts)
+    except BrokenPipeError:
+        return 1
+    except (OSError, UnicodeDecodeError, ValueError) as error:
+        # Bad paths, directories, binary input, corrupt saved runs:
+        # one clean line and a nonzero exit, never a traceback.
+        print(f"livetap: error: {error}", file=sys.stderr)
+        return 1
+
+
+def _run(opts):
     if opts.compare:
         result = compare_runs(load_run(opts.compare[0]),
                               load_run(opts.compare[1]))
-        _write_output(json.dumps(result, indent=2), opts.export_file)
+        _write_output(json.dumps(result, indent=2, allow_nan=False),
+                      opts.export_file)
         return 0
 
     if opts.sample:
@@ -168,13 +222,21 @@ def main(argv=None):
         mode = "live"
 
     if opts.serve:
-        run_server(opts.port, source, opts.threshold_us, mode)
+        # Fail fast on a bad source instead of serving an empty
+        # dashboard that still claims to be live.
+        if source not in (_SAMPLE, "-") and not os.path.isfile(source):
+            raise ValueError(f"input file not found: {source}")
+        run_server(opts.port or 8765, source, opts.threshold_us, mode)
         return 0
 
     if source == _SAMPLE:
-        import os
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)),
                             "..", "tests", "data", "synth-multi-cpu.txt")
+        if not os.path.isfile(path):
+            raise ValueError(
+                "bundled synthetic sample is missing "
+                f"({os.path.normpath(path)}); run from a full "
+                "checkout or pass --input")
         with open(path, "r", encoding="utf-8") as handle:
             parser = parse_stream(handle, opts.threshold_us)
     elif source == "-":
@@ -210,7 +272,7 @@ def main(argv=None):
         elif opts.export == "md":
             text = export_markdown(snap)
         else:
-            text = json.dumps(snap, indent=2)
+            text = json.dumps(snap, indent=2, allow_nan=False)
         _write_output(text, opts.export_file)
         if opts.diagnose:
             # Keep a stdout export machine readable.
@@ -219,7 +281,7 @@ def main(argv=None):
         return 0
 
     if opts.json:
-        print(json.dumps(snap, indent=2))
+        print(json.dumps(snap, indent=2, allow_nan=False))
         return 0
 
     d = snap["dispatch_us"]

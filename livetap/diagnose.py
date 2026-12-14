@@ -76,6 +76,17 @@ def _robust_z(value, median, mad):
     return 0.6745 * (value - median) / mad
 
 
+def _num(value, default=None):
+    """Float value or default; corrupt fields never crash diagnosis."""
+    if isinstance(value, bool):
+        return default
+    try:
+        number = float(value)
+    except (TypeError, ValueError):
+        return default
+    return number if math.isfinite(number) else default
+
+
 def _fmt(value):
     if value is None:
         return "unknown"
@@ -89,17 +100,24 @@ def classify_breach(breach):
     evidence sentence, and a recommended action. The breach dict itself
     is not modified.
     """
-    latency = float(breach.get("latency_us") or 0.0)
-    mutex_wait = breach.get("preceding_mutex_wait_us")
-    occupants = breach.get("occupants") or []
-    busy_share = breach.get("cpu_busy_share")
+    if not isinstance(breach, dict):
+        breach = {}
+    latency = _num(breach.get("latency_us"), 0.0)
+    mutex_wait = _num(breach.get("preceding_mutex_wait_us"))
+    raw_occupants = breach.get("occupants")
+    occupants = ([item for item in raw_occupants
+                  if isinstance(item, dict)]
+                 if isinstance(raw_occupants, list) else [])
+    busy_share = _num(breach.get("cpu_busy_share"))
     cpu_count = breach.get("cpu_count")
-    occupant_count = breach.get("occupant_count", len(occupants))
+    occupant_count = _num(breach.get("occupant_count"),
+                          len(occupants))
 
     top = occupants[0] if occupants else None
-    top_share = float(top.get("share") or 0.0) if top else 0.0
+    top_share = _num(top.get("share"), 0.0) if top else 0.0
     second_share = (
-        float(occupants[1].get("share") or 0.0) if len(occupants) > 1 else 0.0
+        _num(occupants[1].get("share"), 0.0)
+        if len(occupants) > 1 else 0.0
     )
 
     # A long mutex wait immediately before the ready window is the most
@@ -178,13 +196,16 @@ def diagnose_breaches(breaches, dispatch_samples=None, top_limit=10):
     many breaches the capture contained. Summary counts still cover
     every breach passed in.
     """
-    breaches = list(breaches or [])
+    breaches = [b if isinstance(b, dict) else {}
+                for b in (breaches or [])]
     if dispatch_samples:
         basis = "dispatch_samples"
-        basis_values = [float(value) for value in dispatch_samples]
+        basis_values = [value for value in
+                        (_num(item) for item in dispatch_samples)
+                        if value is not None]
     else:
         basis = "breach_latencies"
-        basis_values = [float(b.get("latency_us") or 0.0) for b in breaches]
+        basis_values = [_num(b.get("latency_us"), 0.0) for b in breaches]
     median = _median(basis_values)
     mad = _mad(basis_values, median)
 
@@ -194,7 +215,7 @@ def diagnose_breaches(breaches, dispatch_samples=None, top_limit=10):
     for breach in breaches:
         result = classify_breach(breach)
         counts[result["cause"]] += 1
-        latency = float(breach.get("latency_us") or 0.0)
+        latency = _num(breach.get("latency_us"), 0.0)
         z_score = _robust_z(latency, median, mad)
         anomalous = bool(
             z_score is not None
@@ -214,7 +235,7 @@ def diagnose_breaches(breaches, dispatch_samples=None, top_limit=10):
     top = heapq.nlargest(
         max(0, top_limit),
         classified,
-        key=lambda entry: float(entry.get("latency_us") or 0.0),
+        key=lambda entry: _num(entry.get("latency_us"), 0.0),
     )
     return {
         "summary": {

@@ -51,7 +51,7 @@ The workflow Live Trace Tap supports, end to end:
 - QNX capture path: `target/deploy.sh` (qcc build, mkifs image, QEMU boot), `target/start-trace.sh` (tracelogger on target, traceprinter print), `target/workload.c` (workers at priorities 10 to 40 plus a mutex hog).
 - Parser and diagnosis: `livetap/parser.py` (streaming traceprinter parser, occupant tracking), `livetap/diagnose.py` (cause classification, anomaly score), `livetap/runs.py` (save, compare, export, alerts, budget simulation).
 - Measured record: `TEST_RESULTS.md`, including the live streaming dead end and the clean capture numbers.
-- Tests: `tests/test_parser.py` and `tests/test_diagnose_runs.py`, 28 tests.
+- Tests: `tests/test_parser.py`, `tests/test_diagnose_runs.py`, `tests/test_dashboard.py`, and `tests/test_audit_regressions.py` (Dec 14 audit: CLI bad inputs, corrupt saved runs, localStorage sanitising, XSS in run names), 58 tests.
 
 ## Quick start (host only, no QNX needed)
 

@@ -8,6 +8,7 @@ say so where a reader might otherwise assume otherwise.
 import csv
 import io
 import json
+import math
 import operator
 import os
 
@@ -33,7 +34,10 @@ def save_run(snapshot, path):
     parent = os.path.dirname(os.path.abspath(path))
     os.makedirs(parent, exist_ok=True)
     with open(path, "w", encoding="utf-8") as handle:
-        json.dump(snapshot, handle, indent=2, sort_keys=True)
+        # allow_nan=False: a saved run must be valid JSON, never
+        # the Python-only NaN/Infinity tokens.
+        json.dump(snapshot, handle, indent=2, sort_keys=True,
+                  allow_nan=False)
         handle.write("\n")
     return path
 
@@ -41,9 +45,15 @@ def save_run(snapshot, path):
 def load_run(path):
     """Read a saved run JSON file and return the snapshot dict."""
     with open(os.fspath(path), "r", encoding="utf-8") as handle:
-        data = json.load(handle)
+        try:
+            data = json.load(handle)
+        except json.JSONDecodeError as error:
+            raise ValueError(
+                f"{path} is not valid JSON ({error})") from error
     if not isinstance(data, dict):
-        raise ValueError("saved run must contain a JSON object")
+        raise ValueError(
+            f"saved run {path} must contain a JSON object")
+    _validate_snapshot(data, str(path))
     return data
 
 
@@ -53,7 +63,41 @@ def _as_snapshot(run):
     return load_run(run)
 
 
+def _is_number(value):
+    return (isinstance(value, (int, float))
+            and not isinstance(value, bool)
+            and math.isfinite(value))
+
+
+def _validate_snapshot(snapshot, where="snapshot"):
+    """Reject corrupt saved runs with a clear error instead of
+    crashing deep inside compare/export on a wrong-typed field."""
+    if not isinstance(snapshot, dict):
+        raise ValueError(f"{where} must be a JSON object")
+    for key in ("dispatch_us", "mutex_wait_us"):
+        section = snapshot.get(key)
+        if section is not None and not isinstance(section, dict):
+            raise ValueError(f"{where}: {key} must be an object")
+        if isinstance(section, dict):
+            for field, value in section.items():
+                if value is not None and not _is_number(value):
+                    raise ValueError(
+                        f"{where}: {key}.{field} must be a number")
+    for key in ("breach_count", "threshold_us", "events_parsed"):
+        value = snapshot.get(key)
+        if value is not None and not _is_number(value):
+            raise ValueError(f"{where}: {key} must be a number")
+    per_thread = snapshot.get("per_thread_us")
+    if per_thread is not None:
+        if not isinstance(per_thread, dict) or any(
+                not isinstance(v, dict) for v in per_thread.values()):
+            raise ValueError(
+                f"{where}: per_thread_us must map threads to objects")
+    return snapshot
+
+
 def _dispatch(snapshot):
+    _validate_snapshot(snapshot)
     return snapshot.get("dispatch_us") or {}
 
 
@@ -207,9 +251,11 @@ def _fmt(value, suffix=" us"):
 
 def _diagnosis(snapshot):
     diagnosis = snapshot.get("diagnosis")
-    if diagnosis:
+    if isinstance(diagnosis, dict) and diagnosis:
         return diagnosis
-    return diagnose_breaches(snapshot.get("breaches") or [])
+    breaches = snapshot.get("breaches")
+    return diagnose_breaches(
+        breaches if isinstance(breaches, list) else [])
 
 
 def export_markdown(snapshot):
@@ -330,7 +376,7 @@ def _metric_value(snapshot, metric):
         mutex = snapshot.get("mutex_wait_us") or {}
         return mutex.get(metric[len("mutex_"):])
     value = snapshot.get(metric)
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
+    if _is_number(value):
         return value
     return None
 
@@ -345,11 +391,21 @@ def evaluate_alerts(snapshot, rules):
     """
     fired = []
     for rule in rules or []:
+        if not isinstance(rule, dict) or not all(
+                key in rule for key in ("metric", "op", "value")):
+            raise ValueError(
+                "alert rule must be an object with metric, op, "
+                f"and value, got {rule!r}")
         metric = rule["metric"]
         op = rule["op"]
         value = rule["value"]
+        if not isinstance(metric, str) or not metric:
+            raise ValueError(f"alert metric must be a name, got {metric!r}")
         if op not in _OPS:
             raise ValueError(f"unsupported alert operator: {op}")
+        if not _is_number(value):
+            raise ValueError(
+                f"alert value must be a finite number, got {value!r}")
         actual = _metric_value(snapshot, metric)
         if actual is None:
             continue
@@ -410,8 +466,19 @@ def budget_simulation(snapshot, budget_us, exec_us=0.0):
     interpolates between the recorded percentiles and is labelled as
     an estimate.
     """
-    budget_us = float(budget_us)
-    exec_us = float(exec_us)
+    try:
+        budget_us = float(budget_us)
+        exec_us = float(exec_us)
+    except (TypeError, ValueError) as error:
+        raise ValueError(
+            "budget and execution time must be numbers") from error
+    if not math.isfinite(budget_us) or budget_us <= 0:
+        raise ValueError(
+            f"budget must be a finite number above 0, got {budget_us!r}")
+    if not math.isfinite(exec_us) or exec_us < 0:
+        raise ValueError(
+            "execution time must be a finite number of at least 0, "
+            f"got {exec_us!r}")
     allowed = budget_us - exec_us
     dispatch = _dispatch(snapshot)
     percentiles = {}

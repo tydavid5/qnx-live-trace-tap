@@ -55,6 +55,7 @@ snapshot classifies each breach through livetap.diagnose. This is
 bounded capture analysis over the retained window, not live streaming.
 """
 
+import math
 import re
 from collections import Counter, defaultdict, deque
 
@@ -116,6 +117,10 @@ class StreamingParser:
 
     def __init__(self, threshold_us=1000.0, running_interval_capacity=512):
         self.threshold_us = float(threshold_us)
+        if not math.isfinite(self.threshold_us) or self.threshold_us < 0:
+            raise ValueError(
+                "threshold_us must be a finite number of at least 0, "
+                f"got {threshold_us!r}")
         self.running_interval_capacity = int(running_interval_capacity)
         if self.running_interval_capacity < 1:
             raise ValueError("running_interval_capacity must be at least 1")
@@ -184,14 +189,23 @@ class StreamingParser:
             self.header[key] = value
             if key == "TRACE_CYCLES_PER_SEC":
                 try:
-                    self.cycles_per_sec = int(value)
+                    cycles = int(value)
                 except ValueError:
+                    cycles = 0
+                if cycles > 0:
+                    self.cycles_per_sec = cycles
+                else:
+                    # A zero/negative/garbled rate would divide by
+                    # zero or invert every latency. Count it as
+                    # unparsed and keep latencies in cycles only.
                     self.lines_unparsed += 1
             elif key == "TRACE_CPU_NUM":
                 try:
-                    self.cpu_count = int(value)
+                    cpu_count = int(value)
                 except ValueError:
-                    pass
+                    cpu_count = 0
+                if cpu_count > 0:
+                    self.cpu_count = cpu_count
             return None
 
         if line.strip() == "-- KERNEL EVENTS --":

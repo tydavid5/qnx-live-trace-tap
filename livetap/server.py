@@ -19,6 +19,7 @@ import queue
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from urllib.parse import urlsplit
 
 from .parser import StreamingParser
 
@@ -36,6 +37,7 @@ class LiveFeed:
         self.subscribers = []
         self._lock = threading.Lock()
         self.finished = False
+        self.error = None
         # A snapshot recomputes percentiles over all samples so far,
         # which is O(n log n) in the sample count. Broadcasting one
         # per input line is far too slow on a real trace (tens of
@@ -98,6 +100,8 @@ class LiveFeed:
     def snapshot(self):
         snap = self.parser.snapshot()
         snap["mode"] = self.mode
+        snap["finished"] = self.finished
+        snap["error"] = self.error
         return snap
 
     def subscribe(self):
@@ -115,18 +119,23 @@ class LiveFeed:
 def _read_source(feed, source):
     """Read traceprinter text from a file, stdin, or the sample file,
     feeding the parser line by line. Runs in its own thread."""
-    if source == "sample":
-        with open(_SAMPLE, "r", encoding="utf-8") as handle:
-            for line in handle:
+    try:
+        if source == "sample":
+            with open(_SAMPLE, "r", encoding="utf-8") as handle:
+                for line in handle:
+                    feed.feed_line(line)
+        elif source == "-":
+            import sys
+            for line in sys.stdin:
                 feed.feed_line(line)
-    elif source == "-":
-        import sys
-        for line in sys.stdin:
-            feed.feed_line(line)
-    else:
-        with open(source, "r", encoding="utf-8") as handle:
-            for line in handle:
-                feed.feed_line(line)
+        else:
+            with open(source, "r", encoding="utf-8") as handle:
+                for line in handle:
+                    feed.feed_line(line)
+    except (OSError, UnicodeDecodeError) as error:
+        # Never die silently in this thread leaving an empty
+        # dashboard that still claims to be live.
+        feed.error = f"could not read source {source}: {error}"
     feed.parser.flush()
     feed.finished = True
     feed.flush()
@@ -146,7 +155,8 @@ def make_handler(feed):
             self.wfile.write(body)
 
         def do_GET(self):
-            if self.path in ("/", "/index.html"):
+            path = urlsplit(self.path).path
+            if path in ("/", "/index.html"):
                 with open(_DASHBOARD, "rb") as handle:
                     body = handle.read()
                 self.send_response(200)
@@ -154,9 +164,9 @@ def make_handler(feed):
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
-            elif self.path == "/stats":
+            elif path == "/stats":
                 self._send_json(feed.snapshot())
-            elif self.path == "/events":
+            elif path == "/events":
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
@@ -171,16 +181,27 @@ def make_handler(feed):
                     self.wfile.write(first)
                     self.wfile.flush()
                     while True:
-                        payload = sub.get()
+                        try:
+                            payload = sub.get(timeout=15)
+                        except queue.Empty:
+                            # Heartbeat: a dead client surfaces here
+                            # instead of leaking this thread forever.
+                            payload = b": keepalive\n\n"
                         self.wfile.write(payload)
                         self.wfile.flush()
                 except (BrokenPipeError, ConnectionResetError):
                     pass
                 finally:
                     feed.unsubscribe(sub)
-            elif self.path == "/sample":
+            elif path == "/sample":
                 # Replay the synthetic trace as an SSE stream, one
                 # event per chunk, for dashboard demo without QNX.
+                if not os.path.isfile(_SAMPLE):
+                    self._send_json(
+                        {"error": "bundled synthetic sample is "
+                                  "missing from this checkout"},
+                        status=500)
+                    return
                 self.send_response(200)
                 self.send_header("Content-Type", "text/event-stream")
                 self.send_header("Cache-Control", "no-cache")
@@ -200,8 +221,8 @@ def make_handler(feed):
                         except (BrokenPipeError, ConnectionResetError):
                             break
             else:
-                self.send_response(404)
-                self.end_headers()
+                self._send_json({"error": "not found", "path": path},
+                                status=404)
 
     return Handler
 
