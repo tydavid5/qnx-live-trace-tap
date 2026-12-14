@@ -41,14 +41,24 @@ What the parser does:
   NOT prove priority inversion, and a dispatch-latency breach is NOT
   necessarily an application deadline miss.
 
-Only the DEFAULT traceprinter format is supported. Custom -p formats
-are not parsed; the parser counts and reports lines it cannot parse
+Only the DEFAULT traceprinter format is supported. Custom formats are
+not parsed; the parser counts and reports lines it cannot parse
 instead of guessing.
+
+Diagnosis context: the parser keeps a bounded deque of recent running
+intervals per CPU, the last mutex wait per thread, and blocking counts
+per event and per thread. When a dispatch latency breaches the
+threshold, the breach record carries the occupants that overlapped the
+ready window, the mutex wait that immediately preceded that ready
+window, and the busy share of total CPU capacity over the window. The
+snapshot classifies each breach through livetap.diagnose. This is
+bounded capture analysis over the retained window, not live streaming.
 """
 
 import re
-from collections import defaultdict
+from collections import Counter, defaultdict, deque
 
+from .diagnose import diagnose_breaches
 from .stats import LatencyStats
 
 # t:0x1310eee4 CPU:00 THREAD  :THCREATE      pid:1 tid:1
@@ -68,6 +78,15 @@ _BLOCKING_EVENTS = {
     "THCREATE", "THDESTROY", "THWAITPAGE", "THSIGSUSPEND",
     "THSIGWAITINFO", "THNET_SEND", "THNET_REPLY",
 }
+
+# Events counted as blocking. THCREATE and THDESTROY sit in
+# _BLOCKING_EVENTS because they cancel a pending ready, but they are
+# lifecycle events rather than blocking, so they are not counted here.
+_COUNTED_BLOCKING_EVENTS = _BLOCKING_EVENTS - {"THCREATE", "THDESTROY"}
+
+# Occupants kept on one breach record, largest overlap first. The full
+# occupant count is recorded separately.
+_MAX_OCCUPANTS_PER_BREACH = 10
 
 _MASK_32 = (1 << 32) - 1
 
@@ -95,8 +114,11 @@ class TraceEvent:
 class StreamingParser:
     """Feed traceprinter text line by line; read live latency stats."""
 
-    def __init__(self, threshold_us=1000.0):
+    def __init__(self, threshold_us=1000.0, running_interval_capacity=512):
         self.threshold_us = float(threshold_us)
+        self.running_interval_capacity = int(running_interval_capacity)
+        if self.running_interval_capacity < 1:
+            raise ValueError("running_interval_capacity must be at least 1")
         self.cycles_per_sec = None
         self.cpu_count = None
         self.header = {}
@@ -110,6 +132,23 @@ class StreamingParser:
         self._pending_event = None      # (cycles, cpu, cls, event, [param text])
         self._pending_ready = {}        # (pid, tid) -> ready cycles
         self._pending_mutex = {}        # (pid, tid) -> mutex cycles
+        # Context for the current pending ready of each thread. The
+        # preceding mutex wait belongs to that ready window only, so a
+        # stale wait from an earlier dispatch never leaks into a breach.
+        self._ready_context = {}
+        self._last_mutex_wait_us = {}   # (pid, tid) -> microseconds
+        self._last_mutex_wait_cycles = {}
+        self.blocking_counts = Counter()
+        self.blocking_counts_per_thread = defaultdict(Counter)
+        # Running intervals per CPU, bounded so a long capture cannot
+        # grow this without limit. Each interval is
+        # (pid, tid, start_cycles, end_cycles).
+        self._running_intervals = defaultdict(
+            lambda: deque(maxlen=self.running_interval_capacity))
+        self._running_evicted = Counter()
+        self._cpu_current = {}          # cpu -> (pid, tid, start cycles)
+        self._thread_cpu = {}           # (pid, tid) -> cpu
+        self._cpus_seen = set()
 
         self.dispatch = LatencyStats()          # all samples, microseconds
         self.dispatch_cycles = LatencyStats()   # all samples, cycles
@@ -118,6 +157,7 @@ class StreamingParser:
         self.per_thread = defaultdict(LatencyStats)
         self.per_thread_cycles = defaultdict(LatencyStats)
         self.breaches = []              # (pid, tid, latency_us, ready_cycles)
+        self.breach_records = []        # breach dicts with window context
         self.unpaired_running = 0
         self.stale_ready_dropped = 0
 
@@ -226,6 +266,93 @@ class StreamingParser:
         self._handle_event(ev)
         return ev
 
+    def _close_running(self, cpu, end_cycles):
+        """End the open running interval on one CPU, if any."""
+        current = self._cpu_current.pop(cpu, None)
+        if current is None:
+            return
+        pid, tid, start = current
+        if self._thread_cpu.get((pid, tid)) == cpu:
+            del self._thread_cpu[(pid, tid)]
+        if end_cycles > start:
+            intervals = self._running_intervals[cpu]
+            if (self.running_interval_capacity > 0
+                    and len(intervals) == self.running_interval_capacity):
+                self._running_evicted[cpu] += 1
+            intervals.append((pid, tid, start, end_cycles))
+
+    def _close_thread_running(self, key, end_cycles):
+        """End the open running interval of one thread, if any."""
+        cpu = self._thread_cpu.get(key)
+        if cpu is not None:
+            self._close_running(cpu, end_cycles)
+
+    def _breach_context(self, key, ready_cycles, running_cycles, cpu):
+        """Occupants and CPU busy share over one ready window.
+
+        Closed intervals come from the bounded per CPU deques. A thread
+        still running on another CPU counts as an occupant up to the
+        end of the window without closing its interval. Share is the
+        overlap divided by the window length, per occupant, so shares
+        across CPUs can add to more than one.
+        """
+        window = running_cycles - ready_cycles
+        overlaps = {}
+        busy_cycles = 0
+        context_complete = True
+        cpus = set(self._running_intervals) | set(self._cpu_current)
+        for interval_cpu in cpus:
+            intervals = self._running_intervals.get(interval_cpu, ())
+            if (self._running_evicted[interval_cpu]
+                    and intervals
+                    and intervals[0][2] > ready_cycles):
+                # Older intervals that may have overlapped this window
+                # were evicted from the bounded deque.
+                context_complete = False
+            candidates = list(intervals)
+            current = self._cpu_current.get(interval_cpu)
+            if current is not None:
+                candidates.append(
+                    (current[0], current[1], current[2], running_cycles))
+            for pid, tid, start, end in candidates:
+                if (pid, tid) == key:
+                    continue
+                overlap = min(end, running_cycles) - max(start, ready_cycles)
+                if overlap <= 0:
+                    continue
+                busy_cycles += overlap
+                slot = overlaps.setdefault((pid, tid, interval_cpu), 0)
+                overlaps[(pid, tid, interval_cpu)] = slot + overlap
+        occupants = []
+        for (pid, tid, interval_cpu), overlap in overlaps.items():
+            occupants.append({
+                "pid": pid,
+                "tid": tid,
+                "cpu": interval_cpu,
+                "overlap_us": self.cycles_to_us(overlap),
+                "overlap_cycles": overlap,
+                "share": overlap / window if window > 0 else 0.0,
+            })
+        occupants.sort(key=lambda item: (
+            -item["overlap_cycles"], item["pid"], item["tid"], item["cpu"]))
+        if self.cpu_count:
+            cpu_count = self.cpu_count
+        elif self._cpus_seen:
+            cpu_count = max(self._cpus_seen) + 1
+        else:
+            cpu_count = 1
+        busy_share = None
+        if window > 0 and cpu_count > 0:
+            busy_share = min(1.0, busy_cycles / (cpu_count * window))
+        return {
+            "occupants": occupants[:_MAX_OCCUPANTS_PER_BREACH],
+            "occupant_count": len(occupants),
+            "cpu_busy_share": busy_share,
+            "cpu_count": cpu_count,
+            "cpu": cpu,
+            "context_complete": context_complete,
+        }
+
     def _handle_event(self, ev):
         if ev.cls == "CONTROL" and ev.event == "TIME":
             msb = ev.params.get("msb")
@@ -242,19 +369,37 @@ class StreamingParser:
         if pid is None or tid is None:
             return
         key = (pid, tid)
+        self._cpus_seen.add(ev.cpu)
         if ev.event == "THREADY":
+            # A thread that becomes ready again is no longer running.
+            self._close_thread_running(key, ev.cycles)
+            preceding_mutex_us = None
+            preceding_mutex_cycles = None
             if key in self._pending_mutex:
                 wait_cycles = ev.cycles - self._pending_mutex.pop(key)
                 if wait_cycles >= 0:
                     self.mutex_wait_cycles.add(wait_cycles)
+                    self._last_mutex_wait_cycles[key] = wait_cycles
+                    preceding_mutex_cycles = wait_cycles
                     us = self.cycles_to_us(wait_cycles)
                     if us is not None:
                         self.mutex_wait.add(us)
+                        self._last_mutex_wait_us[key] = us
+                        preceding_mutex_us = us
             # A second THREADY replaces a stale pending one.
             self._pending_ready[key] = ev.cycles
+            self._ready_context[key] = {
+                "preceding_mutex_wait_us": preceding_mutex_us,
+                "preceding_mutex_wait_cycles": preceding_mutex_cycles,
+            }
         elif ev.event == "THRUNNING":
+            # The previous occupant of this CPU stops here. The same
+            # thread may also hold an open interval on another CPU.
+            self._close_thread_running(key, ev.cycles)
+            self._close_running(ev.cpu, ev.cycles)
             if key in self._pending_ready:
                 ready = self._pending_ready.pop(key)
+                context = self._ready_context.pop(key, {})
                 latency = ev.cycles - ready
                 if latency >= 0:
                     self.dispatch_cycles.add(latency)
@@ -264,15 +409,36 @@ class StreamingParser:
                         self.per_thread[key].add(us)
                         if us > self.threshold_us:
                             self.breaches.append((pid, tid, us, ready))
+                            record = {
+                                "pid": pid,
+                                "tid": tid,
+                                "latency_us": us,
+                                "ready_cycles": ready,
+                                "running_cycles": ev.cycles,
+                                "preceding_mutex_wait_us": context.get(
+                                    "preceding_mutex_wait_us"),
+                                "preceding_mutex_wait_cycles": context.get(
+                                    "preceding_mutex_wait_cycles"),
+                            }
+                            record.update(self._breach_context(
+                                key, ready, ev.cycles, ev.cpu))
+                            self.breach_records.append(record)
                     self.per_thread_cycles[key].add(latency)
                 else:
                     self.stale_ready_dropped += 1
             else:
                 self.unpaired_running += 1
             self._pending_mutex.pop(key, None)
+            self._cpu_current[ev.cpu] = (pid, tid, ev.cycles)
+            self._thread_cpu[key] = ev.cpu
         elif ev.event in _BLOCKING_EVENTS:
+            self._close_thread_running(key, ev.cycles)
+            if ev.event in _COUNTED_BLOCKING_EVENTS:
+                self.blocking_counts[ev.event] += 1
+                self.blocking_counts_per_thread[key][ev.event] += 1
             if key in self._pending_ready:
                 self._pending_ready.pop(key)
+                self._ready_context.pop(key, None)
                 self.stale_ready_dropped += 1
             if ev.event == "THMUTEX":
                 self._pending_mutex[key] = ev.cycles
@@ -280,10 +446,22 @@ class StreamingParser:
     # -- reporting ---------------------------------------------------------
 
     def snapshot(self):
-        """JSON-friendly snapshot of everything the dashboard shows."""
+        """JSON-friendly snapshot of everything the dashboard shows.
+
+        The diagnosis classifies every recorded breach, but only the
+        ten largest are returned in full, and the breaches list keeps
+        its previous last twenty shape with context added.
+        """
         per_thread = {}
         for (pid, tid), stats in sorted(self.per_thread.items()):
             per_thread[f"{pid}:{tid}"] = stats.summary()
+        blocking_per_thread = {}
+        for (pid, tid), counts in sorted(
+                self.blocking_counts_per_thread.items()):
+            blocking_per_thread[f"{pid}:{tid}"] = dict(sorted(counts.items()))
+        last_mutex = {}
+        for (pid, tid), us in sorted(self._last_mutex_wait_us.items()):
+            last_mutex[f"{pid}:{tid}"] = us
         return {
             "cycles_per_sec": self.cycles_per_sec,
             "cpu_count": self.cpu_count,
@@ -296,11 +474,19 @@ class StreamingParser:
             "mutex_wait_cycles": self.mutex_wait_cycles.summary(),
             "per_thread_us": per_thread,
             "breach_count": len(self.breaches),
-            "breaches": [
-                {"pid": pid, "tid": tid, "latency_us": us,
-                 "ready_cycles": ready}
-                for pid, tid, us, ready in self.breaches[-20:]
-            ],
+            "breaches": [dict(record) for record in self.breach_records[-20:]],
+            "diagnosis": diagnose_breaches(
+                self.breach_records,
+                dispatch_samples=self.dispatch.samples,
+            ),
+            "blocking_counts": dict(sorted(self.blocking_counts.items())),
+            "blocking_counts_per_thread": blocking_per_thread,
+            "last_mutex_wait_us": last_mutex,
+            "running_interval_capacity": self.running_interval_capacity,
+            "running_intervals_retained": {
+                str(cpu): len(intervals)
+                for cpu, intervals in sorted(self._running_intervals.items())
+            },
             "unpaired_running": self.unpaired_running,
             "stale_ready_dropped": self.stale_ready_dropped,
             "pending_ready": len(self._pending_ready),

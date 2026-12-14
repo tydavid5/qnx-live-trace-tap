@@ -7,9 +7,15 @@ Usage:
   python -m livetap --serve --port 8765      dashboard, reading stdin
   python -m livetap --serve --sample         dashboard, synthetic replay
   python -m livetap --input trace.txt --json print the full snapshot as JSON
+  python -m livetap --sample --diagnose      summary plus breach diagnosis
+  python -m livetap --sample --export md     print a Markdown report
+  python -m livetap --sample --save-run run.json
+  python -m livetap --compare old.json new.json
 
---threshold-us sets the dispatch-latency breach line (default 1000 us).
-A breach is a diagnostic signal only, not proof of a missed deadline.
+The threshold flag sets the dispatch latency breach line, default
+1000 us. A breach is a diagnostic signal only, not proof of a missed
+deadline. Analysis covers a bounded capture window. It is not live
+streaming.
 """
 
 import argparse
@@ -17,6 +23,15 @@ import json
 import sys
 
 from .parser import StreamingParser
+from .runs import (
+    budget_simulation,
+    compare_runs,
+    evaluate_alerts,
+    export_csv,
+    export_markdown,
+    load_run,
+    save_run,
+)
 from .server import run_server
 
 _SAMPLE = "sample"
@@ -30,23 +45,117 @@ def parse_stream(stream, threshold_us):
     return parser
 
 
+def _print_diagnosis(snapshot, stream=None):
+    stream = stream or sys.stdout
+    diagnosis = snapshot.get("diagnosis") or {}
+    summary = diagnosis.get("summary") or {}
+    counts = summary.get("counts_by_cause") or {}
+    print("diagnosis (bounded capture context, not live streaming):",
+          file=stream)
+    print(f"  breaches classified: {summary.get('total_breaches', 0)}, "
+          f"anomalous: {summary.get('anomalous_count', 0)}", file=stream)
+    for cause in sorted(counts):
+        print(f"  {cause}: {counts[cause]}", file=stream)
+    for breach in diagnosis.get("top_breaches") or []:
+        print(f"  thread {breach.get('pid')}:{breach.get('tid')} "
+              f"latency {breach.get('latency_us')} us, "
+              f"cause {breach.get('cause')} "
+              f"(confidence {breach.get('confidence')}), "
+              f"anomalous {bool(breach.get('anomalous'))} "
+              f"(robust z {breach.get('robust_z')})", file=stream)
+        if breach.get("evidence"):
+            print(f"    evidence: {breach['evidence']}", file=stream)
+        if breach.get("recommended_action"):
+            print(f"    action: {breach['recommended_action']}", file=stream)
+        occupants = breach.get("occupants") or []
+        if occupants:
+            described = ", ".join(
+                f"{item.get('pid')}:{item.get('tid')} on CPU "
+                f"{item.get('cpu')} "
+                f"{(item.get('share') or 0) * 100:.0f} percent"
+                for item in occupants)
+            print(f"    occupants: {described}", file=stream)
+
+
+def _print_budget(budget):
+    print(f"budget simulation: budget {budget['budget_us']} us, "
+          f"execution {budget['exec_us']} us, allowed dispatch "
+          f"{budget['allowed_dispatch_us']} us")
+    for name in ("p50", "p95", "p99", "max"):
+        item = budget["percentiles"][name]
+        print(f"  slack at {name}: {item['slack_us']} us "
+              f"(latency {item['latency_us']} us)")
+    print(f"  miss rate: {budget['estimated_miss_rate']} "
+          f"({budget['miss_rate_method']})")
+    print(f"  {budget['note']}")
+
+
+def _write_output(text, export_file):
+    if export_file:
+        with open(export_file, "w", encoding="utf-8") as handle:
+            handle.write(text)
+            if not text.endswith("\n"):
+                handle.write("\n")
+    else:
+        sys.stdout.write(text)
+        if not text.endswith("\n"):
+            sys.stdout.write("\n")
+
+
 def main(argv=None):
     args = argparse.ArgumentParser(
         prog="livetap",
-        description="Live QNX 8.0 kernel-trace dispatch-latency monitor.")
+        description="QNX 8.0 kernel trace dispatch latency monitor "
+                    "for bounded captures.")
     args.add_argument("--input", metavar="FILE",
                       help="traceprinter text file, or - for stdin")
     args.add_argument("--sample", action="store_true",
                       help="use the bundled synthetic trace")
     args.add_argument("--serve", action="store_true",
-                      help="start the live dashboard server")
+                      help="start the dashboard server")
     args.add_argument("--port", type=int, default=8765,
                       help="dashboard port (default 8765)")
     args.add_argument("--threshold-us", type=float, default=1000.0,
-                      help="dispatch-latency breach line in us (default 1000)")
+                      help="dispatch latency breach line in us (default 1000)")
     args.add_argument("--json", action="store_true",
                       help="print the full snapshot as JSON")
+    args.add_argument("--save-run", metavar="FILE",
+                      help="save the snapshot as a run JSON file")
+    args.add_argument("--compare", nargs=2, metavar=("A", "B"),
+                      help="compare two saved run files and print JSON")
+    args.add_argument("--export", choices=("csv", "md", "json"),
+                      help="export the snapshot in this format")
+    args.add_argument("--export-file", metavar="FILE",
+                      help="write the export to this file instead of stdout")
+    args.add_argument("--budget-us", type=float, default=None,
+                      help="period budget in us for budget simulation")
+    args.add_argument("--exec-us", type=float, default=None,
+                      help="execution time in us inside the budget")
+    args.add_argument("--alert-p99-us", type=float, default=None,
+                      help="fire an alert when p99 dispatch latency "
+                           "exceeds this value in us")
+    args.add_argument("--diagnose", action="store_true",
+                      help="print the breach diagnosis")
     opts = args.parse_args(argv)
+
+    if opts.export_file and not opts.export and not opts.compare:
+        args.error("the export file flag needs an export format")
+    if opts.exec_us is not None and opts.budget_us is None:
+        args.error("the execution flag needs a budget value")
+    if opts.compare and opts.export not in (None, "json"):
+        args.error("comparison output is JSON, so only a JSON export fits")
+    if opts.compare and opts.serve:
+        args.error("comparison cannot run with the dashboard server")
+    if opts.compare and (opts.save_run or opts.diagnose
+                         or opts.budget_us is not None
+                         or opts.alert_p99_us is not None):
+        args.error("comparison only takes an optional JSON export")
+
+    if opts.compare:
+        result = compare_runs(load_run(opts.compare[0]),
+                              load_run(opts.compare[1]))
+        _write_output(json.dumps(result, indent=2), opts.export_file)
+        return 0
 
     if opts.sample:
         source = _SAMPLE
@@ -76,20 +185,64 @@ def main(argv=None):
 
     snap = parser.snapshot()
     snap["mode"] = mode
+    if opts.budget_us is not None:
+        snap["budget_simulation"] = budget_simulation(
+            snap, opts.budget_us,
+            opts.exec_us if opts.exec_us is not None else 0.0)
+    if opts.alert_p99_us is not None:
+        snap["alerts"] = evaluate_alerts(snap, [{
+            "metric": "p99_us",
+            "op": ">",
+            "value": opts.alert_p99_us,
+        }])
+    if opts.save_run:
+        save_run(snap, opts.save_run)
+        # Keep machine readable stdout clean when an export or JSON
+        # snapshot is going there.
+        stream = sys.stderr if (opts.json or (opts.export
+                                              and not opts.export_file)) \
+            else sys.stdout
+        print(f"saved run: {opts.save_run}", file=stream)
+
+    if opts.export:
+        if opts.export == "csv":
+            text = export_csv(snap)
+        elif opts.export == "md":
+            text = export_markdown(snap)
+        else:
+            text = json.dumps(snap, indent=2)
+        _write_output(text, opts.export_file)
+        if opts.diagnose:
+            # Keep a stdout export machine readable.
+            _print_diagnosis(
+                snap, stream=sys.stdout if opts.export_file else sys.stderr)
+        return 0
+
     if opts.json:
         print(json.dumps(snap, indent=2))
-    else:
-        d = snap["dispatch_us"]
-        print(f"events parsed: {snap['events_parsed']} "
-              f"({snap['lines_unparsed']} lines unparsed)")
-        print(f"dispatch latency (us): count={d['count']} "
-              f"min={d['min_us']} p50={d['p50_us']} p95={d['p95_us']} "
-              f"p99={d['p99_us']} max={d['max_us']} mean={d['mean_us']}")
-        print(f"mutex waits (us): count={snap['mutex_wait_us']['count']} "
-              f"max={snap['mutex_wait_us']['max_us']}")
-        print(f"breaches over {opts.threshold_us} us: {snap['breach_count']}")
-        print(f"unpaired THRUNNING: {snap['unpaired_running']}, "
-              f"stale ready dropped: {snap['stale_ready_dropped']}")
+        return 0
+
+    d = snap["dispatch_us"]
+    print(f"events parsed: {snap['events_parsed']} "
+          f"({snap['lines_unparsed']} lines unparsed)")
+    print(f"dispatch latency (us): count={d['count']} "
+          f"min={d['min_us']} p50={d['p50_us']} p95={d['p95_us']} "
+          f"p99={d['p99_us']} max={d['max_us']} mean={d['mean_us']}")
+    print(f"mutex waits (us): count={snap['mutex_wait_us']['count']} "
+          f"max={snap['mutex_wait_us']['max_us']}")
+    print(f"breaches over {opts.threshold_us} us: {snap['breach_count']}")
+    print(f"unpaired THRUNNING: {snap['unpaired_running']}, "
+          f"stale ready dropped: {snap['stale_ready_dropped']}")
+    if opts.diagnose:
+        _print_diagnosis(snap)
+    if opts.budget_us is not None:
+        _print_budget(snap["budget_simulation"])
+    if opts.alert_p99_us is not None:
+        if snap["alerts"]:
+            for alert in snap["alerts"]:
+                print(f"alert fired: {alert['message']}")
+        else:
+            print(f"alert p99 over {opts.alert_p99_us} us: not fired")
     return 0
 
 
