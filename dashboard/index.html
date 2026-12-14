@@ -1,0 +1,128 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Live Trace Tap, QNX dispatch latency, live</title>
+<style>
+  body { font-family: system-ui, -apple-system, sans-serif; margin: 0;
+         background: #0f172a; color: #e2e8f0; }
+  header { padding: 16px 20px; background: #1e293b; }
+  h1 { margin: 0; font-size: 20px; }
+  .sub { color: #94a3b8; font-size: 13px; margin-top: 4px; }
+  #mode { display: inline-block; padding: 2px 8px; border-radius: 999px;
+          font-size: 12px; font-weight: 700; margin-left: 8px; }
+  #mode.live { background: #166534; color: #bbf7d0; }
+  #mode.synthetic { background: #92400e; color: #fde68a; }
+  main { padding: 20px; max-width: 960px; margin: 0 auto; }
+  .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
+  .card { background: #1e293b; border-radius: 10px; padding: 14px; }
+  .card .label { font-size: 12px; color: #94a3b8; text-transform: uppercase; }
+  .card .value { font-size: 28px; font-weight: 700; margin-top: 4px; }
+  .card .unit { font-size: 13px; color: #94a3b8; }
+  table { width: 100%; border-collapse: collapse; margin-top: 20px;
+          background: #1e293b; border-radius: 10px; overflow: hidden; }
+  th, td { padding: 10px 12px; text-align: right; }
+  th:first-child, td:first-child { text-align: left; }
+  th { background: #334155; font-size: 12px; text-transform: uppercase;
+       color: #cbd5e1; }
+  tr.breach td { color: #fca5a5; font-weight: 700; }
+  h2 { margin-top: 28px; font-size: 16px; }
+  #status { font-size: 13px; color: #94a3b8; margin-top: 8px; }
+  #breaches { list-style: none; padding: 0; }
+  #breaches li { background: #450a0a; border: 1px solid #7f1d1d;
+                 border-radius: 8px; padding: 8px 12px; margin: 6px 0;
+                 font-size: 14px; }
+  .note { font-size: 12px; color: #94a3b8; margin-top: 24px; line-height: 1.5; }
+  @media (max-width: 640px) { .cards { grid-template-columns: 1fr 1fr; } }
+</style>
+</head>
+<body>
+<header>
+  <h1>Live Trace Tap <span id="mode" class="live">LIVE</span></h1>
+  <div class="sub">QNX 8.0 kernel trace, thread dispatch latency as it happens.
+    Source: <span id="source">traceprinter text stream</span></div>
+</header>
+<main>
+  <div class="cards">
+    <div class="card"><div class="label">Events parsed</div>
+      <div class="value" id="events">0</div></div>
+    <div class="card"><div class="label">p50 latency</div>
+      <div class="value"><span id="p50">-</span> <span class="unit">us</span></div></div>
+    <div class="card"><div class="label">p95 latency</div>
+      <div class="value"><span id="p95">-</span> <span class="unit">us</span></div></div>
+    <div class="card"><div class="label">Max latency</div>
+      <div class="value"><span id="max">-</span> <span class="unit">us</span></div></div>
+  </div>
+  <div id="status">Connecting to the live stream...</div>
+
+  <h2>Per-thread dispatch latency (us)</h2>
+  <table>
+    <thead><tr><th>Thread (pid:tid)</th><th>Count</th><th>p50</th>
+      <th>p95</th><th>p99</th><th>Max</th></tr></thead>
+    <tbody id="threads"><tr><td colspan="6">No samples yet.</td></tr></tbody>
+  </table>
+
+  <h2>Breaches over threshold (<span id="threshold">1000</span> us)</h2>
+  <ul id="breaches"><li>No breaches so far.</li></ul>
+
+  <p class="note">Honest labels: a dispatch-latency breach is a diagnostic
+  signal, not proof of a missed application deadline. A mutex wait is a
+  signal only, not proof of priority inversion. When the mode badge says
+  SYNTHETIC DEMO, the numbers come from a labelled synthetic trace, not
+  from a real QNX target.</p>
+</main>
+<script>
+  var es = new EventSource('/events');
+  var statusEl = document.getElementById('status');
+  es.onopen = function () { statusEl.textContent = 'Stream connected.'; };
+  es.onerror = function () { statusEl.textContent = 'Stream disconnected, retrying...'; };
+  es.onmessage = function (ev) {
+    var s = JSON.parse(ev.data);
+    var mode = document.getElementById('mode');
+    if (s.mode === 'synthetic') {
+      mode.textContent = 'SYNTHETIC DEMO';
+      mode.className = 'synthetic';
+      document.getElementById('source').textContent = 'bundled synthetic trace (labelled, not a real QNX capture)';
+    } else {
+      mode.textContent = 'LIVE';
+      mode.className = 'live';
+    }
+    document.getElementById('threshold').textContent = s.threshold_us;
+    document.getElementById('events').textContent = s.events_parsed;
+    var d = s.dispatch_us;
+    document.getElementById('p50').textContent = fmt(d.p50_us);
+    document.getElementById('p95').textContent = fmt(d.p95_us);
+    document.getElementById('max').textContent = fmt(d.max_us);
+    statusEl.textContent = 'Samples: ' + d.count +
+      ' | mutex waits: ' + s.mutex_wait_us.count +
+      ' | unpaired THRUNNING: ' + s.unpaired_running +
+      ' | stale ready dropped: ' + s.stale_ready_dropped +
+      ' | unparsed lines: ' + s.lines_unparsed;
+    var rows = '';
+    Object.keys(s.per_thread_us).sort().forEach(function (key) {
+      var t = s.per_thread_us[key];
+      var cls = (t.max_us !== null && t.max_us > s.threshold_us) ? ' class="breach"' : '';
+      rows += '<tr' + cls + '><td>' + key + '</td><td>' + t.count +
+        '</td><td>' + fmt(t.p50_us) + '</td><td>' + fmt(t.p95_us) +
+        '</td><td>' + fmt(t.p99_us) + '</td><td>' + fmt(t.max_us) + '</td></tr>';
+    });
+    document.getElementById('threads').innerHTML =
+      rows || '<tr><td colspan="6">No samples yet.</td></tr>';
+    var bl = document.getElementById('breaches');
+    if (s.breaches.length === 0) {
+      bl.innerHTML = '<li>No breaches so far.</li>';
+    } else {
+      bl.innerHTML = s.breaches.map(function (b) {
+        return '<li>pid ' + b.pid + ' tid ' + b.tid + ' waited ' +
+          fmt(b.latency_us) + ' us to be dispatched.</li>';
+      }).join('');
+    }
+  };
+  function fmt(v) {
+    if (v === null || v === undefined) return '-';
+    return (Math.round(v * 1000) / 1000).toString();
+  }
+</script>
+</body>
+</html>

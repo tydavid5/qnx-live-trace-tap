@@ -1,0 +1,81 @@
+# Live Trace Tap
+
+QNX developers cannot see why a thread was late until after the fact, because the kernel trace that explains it only exists as a file you inspect once the run is over.
+
+Live Trace Tap is a Linux host tool that captures a kernel trace from a QNX 8.0 target running in QEMU, then parses that capture and shows thread dispatch delays in a dashboard, with a deploy helper that starts the traced workload. The capture is a bounded print after the run, not a live stream: live streaming through traceprinter was tested end to end and does not work, see Status below.
+
+## What it is
+
+- **Real capture.** On the QNX target, `tracelogger` captures kernel events to the default `.kev` file on `/dev/shmem` and `traceprinter` prints them as text. The text comes back to the host over the QEMU serial link. (The FIFO bridge originally planned does not work: `/dev/shmem` does not support FIFOs, see `TEST_RESULTS.md` section 7.6. A FIFO on `/var` was then tested end to end and traceprinter cannot parse a pipe at all: `TRACEPARSER: function call traceparser() failed, internal error code(16)`, see `TEST_RESULTS.md` section 8.2. The capture that ran is a bounded print after the run; true live streaming needs a custom streaming reader and is not built.)
+- **Streaming parser.** `livetap` reads traceprinter text line by line and pairs `THREADY` to `THRUNNING` for the same (pid, tid). The difference is the dispatch latency: how long a ready thread waited for the CPU. It also records `THMUTEX` to next `THREADY` as a mutex-wait signal.
+- **Dashboard.** A plain HTML/JS page (no build step) served by the tool itself, showing p50/p95/p99/max latency, a per-thread breakdown, and breaches over a configurable threshold, fed by the parser over server-sent events as it works through a capture.
+- **Deploy helper.** `target/deploy.sh` builds the demo workload with `qcc`, builds a QEMU boot image with `mkifs` from the BSP's own buildfile, boots it, and starts tracing. One command from a cold start to a traced run.
+
+## How it is different from the existing entries
+
+- **PulseGuard RT** analyses saved traceprinter text offline, from synthetic data, with no live capture. Live Trace Tap is a real capture from a running QNX target plus a streaming parser, dashboard and deploy helper, which PulseGuard itself lists as future work. Different tool, different moment in the workflow.
+- **qnx-blueprint** checks a QNX system against a message-architecture contract in CI. Live Trace Tap does not check contracts; it shows dispatch latency from a real target capture.
+- Nothing here is copied from either project. The parser was written from the public QNX 8.0 `traceprinter` and `tracelogger` documentation (see `spec.md` for the exact URLs).
+
+## Status (2026-11-13, late evening)
+
+First real QNX run done, plus a clean complete capture, a tested
+live-streaming path, and the dashboard verified on real data. See
+`TEST_RESULTS.md` sections 7 and 8 for the full record.
+
+- QNX SDP 8.0 (8.0.0.00141) and the generic x86_64 BSP (0.5.0.00836) are installed. Licence serial [licence serial kept private], free non-commercial.
+- QEMU 8.2.2 and OVMF installed by apt. The image builds with `mkifs`, QNX 8.0 boots in QEMU (needs `-cpu max`: the default `qemu64` model lacks XSAVE, which QNX 8.0 startup requires), and the workload ran on the target for 20 seconds (workers 4032-4424 rounds each in the clean run).
+- Clean complete capture done: 816,668 events parsed, 171,373 dispatch samples, p50 21.04 us, p95 170.24 us, p99 615.13 us, max 46,683.56 us, 1,126 breaches over 1000 us. The trace ends with BUFFER_END, no mid-line cut. The numbers are TCG-emulated, not real hardware.
+- Live streaming TESTED and does NOT work: traceprinter cannot parse a FIFO (`TRACEPARSER: function call traceparser() failed, internal error code(16)`), so the designed live path is a documented dead end. A true live stream needs a custom streaming `.kev` reader or host-side binary parsing, neither built.
+- Dashboard verified on real data: fed the clean trace, `/stats` matches the CLI parser output on every field (0 mismatches), mode live. A server broadcast-throttle bug that stalled the feed on the large trace was found and fixed (measure the throttle from snapshot completion).
+- Not yet done: live streaming (see above), demo video, GitHub repo, Devpost submission (deadline Dec 15, 2026 20:00 WAT).
+
+## Quick start (host only, no QNX needed)
+
+```sh
+python3 -m livetap --sample          # parse the bundled synthetic trace
+python3 -m livetap --serve --sample  # dashboard at http://127.0.0.1:8765/
+python3 -m livetap --input trace.txt # parse a real traceprinter text file
+cat trace.txt | python3 -m livetap --input - --json
+```
+
+Run the tests:
+
+```sh
+python3 tests/gen_synth.py
+python3 -m unittest discover -s tests -v
+```
+
+## Getting the QNX SDP 8.0
+
+Already installed for this project (SDP 8.0.0.00141, BSP 0.5.0.00836, licence serial [licence serial kept private], free non-commercial). The free licence is at **https://www.qnx.com/getqnx**; the QNX Everywhere overview page is https://qnx.software/en/developers/get-started/qnx-everywhere.
+
+## Honest limits
+
+- A dispatch-latency breach is a diagnostic signal, not proof of a missed application deadline.
+- A mutex wait is a signal only, not proof of priority inversion.
+- Only the **default** traceprinter format is parsed (`t:0x%08c CPU:%02C %-16Z:%-18z`). Custom `-p` formats are counted as unparsed, not guessed at.
+- Timestamps are cycle counts converted with `TRACE_CYCLES_PER_SEC` from the trace header. Without that header, latencies are reported in cycles only.
+- The live capture path ran on real QNX, but as a bounded `.kev` print after the run, not a live stream (see `TEST_RESULTS.md` sections 7.6 and 8.2). Live streaming through a traceprinter FIFO was tested end to end and fails: the traceparser library cannot parse a pipe (internal error code 16).
+- The dashboard was verified on the real clean capture: `/stats` matches the CLI parser output on every field, mode live. It has not been watched in a browser yet, and no screenshot of it with live data exists.
+- Dispatch latencies measured here are from a TCG-emulated target, so absolute values reflect emulation, not real hardware.
+
+## Hackathon
+
+QNX Global Hackathon 2026, $50,000 cash, category **Developer Tooling and Host Tools**. Submission period Nov 2 to Dec 15, 2026, 2:00 pm Eastern Time. Rules: https://qnx.devpost.com/rules. This project was created during the submission period.
+
+## Layout
+
+- `livetap/`, the host tool (Python 3.10+, standard library only)
+  - `parser.py`, streaming traceprinter parser and latency stats
+  - `server.py`, dashboard server (SSE)
+  - `__main__.py`, CLI
+- `dashboard/index.html`, the live dashboard, plain HTML/JS
+- `target/`, QNX-side pieces: `workload.c`, `start-trace.sh`, `stream-test.sh`, `deploy.sh`, `drive-console.exp`, `drive-stream.exp`, `drive-probe.exp`
+- `tests/`, synthetic fixtures (labelled SYNTHETIC), generator, unit tests
+- `spec.md`, the full spec, including the live path as it actually ran (see section 5)
+- `TEST_RESULTS.md`, what was tested and what the numbers were
+
+## Licence
+
+MIT. See `LICENSE`.

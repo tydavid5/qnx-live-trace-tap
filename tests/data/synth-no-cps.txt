@@ -1,0 +1,41 @@
+# SYNTHETIC TRACE - hand-built in the documented traceprinter format.
+# NOT a capture from a real QNX target. For parser tests and demos only.
+TRACEPRINTER version 0.94
+ -- HEADER FILE INFORMATION --
+       TRACE_FILE_NAME:: /dev/shmem/tracebuffer.kev
+            TRACE_DATE:: Fri Nov 13 10:00:00 2026
+       TRACE_VER_MAJOR:: 0
+       TRACE_VER_MINOR:: 96
+   TRACE_LITTLE_ENDIAN:: TRUE
+        TRACE_ENCODING:: 16 byte events
+       TRACE_BOOT_DATE:: Fri Nov 13 09:59:00 2026
+         TRACE_CPU_NUM:: 2
+         TRACE_SYSNAME:: QNX
+       TRACE_NODENAME:: qemu-x86_64
+     TRACE_SYS_RELEASE:: 8.0.0
+         TRACE_MACHINE:: x86_64
+     TRACE_SYSPAGE_LEN:: 2440
+ -- KERNEL EVENTS --
+t:0x00002328 CPU:00 THREAD          :THRUNNING         pid:10 tid:1
+t:0x00002710 CPU:00 THREAD          :THREADY           pid:10 tid:1
+t:0x00003a98 CPU:00 THREAD          :THRUNNING         pid:10 tid:1
+t:0x00004e20 CPU:00 THREAD          :THREADY           pid:10 tid:1
+t:0x00007d00 CPU:00 THREAD          :THRUNNING         pid:10 tid:1
+t:0x00009c40 CPU:00 THREAD          :THMUTEX           pid:10 tid:2
+t:0x0000b3b0 CPU:00 THREAD          :THREADY           pid:10 tid:2
+t:0x0000c350 CPU:00 THREAD          :THRUNNING         pid:10 tid:2
+t:0x0000ea60 CPU:00 THREAD          :THREADY           pid:10 tid:3
+t:0x0000ee48 CPU:00 THREAD          :THRECEIVE         pid:10 tid:3
+t:0x00011170 CPU:00 THREAD          :THRUNNING         pid:10 tid:3
+t:0x0001f400 CPU:01 CONTROL :TIME msb:0x00000001, lsb(offset):0x0001f400
+t:0x00020000 CPU:01 THREAD          :THREADY           pid:10 tid:4
+t:0x00021000 CPU:01 THREAD          :THRUNNING         pid:10 tid:4
+t:0x00022000 CPU:01 PROCESS         :PROCCREATE_NAME   
+                      ppid:1
+                       pid:20
+                      name:./workload
+t:0x00023000 CPU:01 THREAD          :THREADY           
+                      pid:10 tid:5
+t:0x00024000 CPU:01 THREAD          :THRUNNING         pid:10 tid:5
+t:0x0000000200000000 CPU:00 THREAD  :THREADY       pid:10 tid:6
+t:0x0000000200001000 CPU:00 THREAD  :THRUNNING     pid:10 tid:6

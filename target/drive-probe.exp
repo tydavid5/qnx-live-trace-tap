@@ -1,0 +1,91 @@
+#!/usr/bin/expect -f
+# drive-probe.exp - probe round 4: is /var a writable mounted fs,
+# does it support FIFOs directly, and does sync=optional fix the
+# RAM-disk qnx6 mount? Logs to build/probe.log. QEMU must already
+# be running (deploy.sh). Usage: ./target/drive-probe.exp
+#
+# Background: the BSP buildfile runs devf-ram (16 MB RAM flash,
+# /dev/fs9) and flashctl mounts it on /var, so /var may be a real
+# writable filesystem, unlike the read-only IFS and the limited
+# /dev/shmem. And the fs-qnx6.so docs say a read-write qnx6 mount
+# fails with EROFS ("Read-only file system") when the device does
+# not support sync (the default sync=mandatory); the fix is
+# mount -o sync=optional (or sync=none).
+
+set project_dir [file dirname [file dirname [file normalize $argv0]]]
+set build_dir [file join $project_dir build]
+set sock [file join $build_dir serial.sock]
+set capture [file join $build_dir probe.log]
+
+if {![file exists $sock]} {
+    send_user "drive-probe.exp: serial socket not found: $sock\n"
+    exit 2
+}
+
+log_file -a $capture
+set timeout 120
+
+spawn socat - UNIX-CONNECT:$sock
+
+expect {
+    -re {[#$] $} {
+        send_user "drive-probe.exp: shell prompt seen\n"
+    }
+    timeout {
+        send_user "drive-probe.exp: no shell prompt in 120s, giving up\n"
+        exit 3
+    }
+}
+
+# A: what is mounted, and is /var writable?
+send "mount; echo MOUNT_LIST_DONE\r"
+expect {
+    -re {[#$] $} { send_user "drive-probe.exp: A mount done\n" }
+    timeout { send_user "drive-probe.exp: A mount timeout\n" }
+}
+sleep 2
+send "touch /var/probe1 && echo TOUCH_VAR_OK || echo TOUCH_VAR_FAIL; mkdir /var/probe-dir && echo MKDIR_VAR_OK || echo MKDIR_VAR_FAIL; ls -la /var\r"
+expect {
+    -re {[#$] $} { send_user "drive-probe.exp: A var done\n" }
+    timeout { send_user "drive-probe.exp: A var timeout\n" }
+}
+sleep 2
+
+# B: does the /var filesystem support FIFOs directly?
+send "mkfifo /var/trace.fifo && echo MKFIFO_VAR_OK || echo MKFIFO_VAR_FAIL; ls -la /var\r"
+expect {
+    -re {[#$] $} { send_user "drive-probe.exp: B mkfifo done\n" }
+    timeout { send_user "drive-probe.exp: B mkfifo timeout\n" }
+}
+sleep 2
+
+# C: RAM disk + qnx6 mount with sync=optional on /home.
+send "devb-ram disk name=ram ram capacity=8192 blk cache=1m &\r"
+expect {
+    -re {[#$] $} { send_user "drive-probe.exp: C start done\n" }
+    timeout { send_user "drive-probe.exp: C start timeout\n" }
+}
+sleep 3
+send "/proc/boot/mkqnx6fs -q /dev/ram0 && echo MKFS_OK || echo MKFS_FAIL\r"
+expect {
+    -re {[#$] $} { send_user "drive-probe.exp: C mkfs done\n" }
+    timeout { send_user "drive-probe.exp: C mkfs timeout\n" }
+}
+sleep 2
+send "mount -t qnx6 -o sync=optional /dev/ram0 /home && echo MOUNT_HOME_OK || echo MOUNT_HOME_FAIL; ls -la /home\r"
+expect {
+    -re {[#$] $} { send_user "drive-probe.exp: C mount done\n" }
+    timeout { send_user "drive-probe.exp: C mount timeout\n" }
+}
+sleep 2
+send "mkfifo /home/trace.fifo && echo MKFIFO_HOME_OK || echo MKFIFO_HOME_FAIL; ls -la /home\r"
+expect {
+    -re {[#$] $} { send_user "drive-probe.exp: C mkfifo done\n" }
+    timeout { send_user "drive-probe.exp: C mkfifo timeout\n" }
+}
+sleep 2
+
+# Drain: let lagging serial output arrive before we exit.
+sleep 10
+send_user "drive-probe.exp: done, capture at $capture\n"
+exit 0

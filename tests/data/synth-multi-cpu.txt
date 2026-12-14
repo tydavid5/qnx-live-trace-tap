@@ -1,0 +1,41 @@
+# SYNTHETIC TRACE - hand-built in the documented traceprinter format.
+# NOT a capture from a real QNX target. For parser tests and demos only.
+TRACEPRINTER version 0.94
+ -- HEADER FILE INFORMATION --
+       TRACE_FILE_NAME:: /dev/shmem/tracebuffer.kev
+            TRACE_DATE:: Fri Nov 13 10:00:00 2026
+       TRACE_VER_MAJOR:: 0
+       TRACE_VER_MINOR:: 96
+   TRACE_LITTLE_ENDIAN:: TRUE
+        TRACE_ENCODING:: 16 byte events
+       TRACE_BOOT_DATE:: Fri Nov 13 09:59:00 2026
+  TRACE_CYCLES_PER_SEC:: 1000000000
+         TRACE_CPU_NUM:: 2
+         TRACE_SYSNAME:: QNX
+       TRACE_NODENAME:: qemu-x86_64
+     TRACE_SYS_RELEASE:: 8.0.0
+         TRACE_MACHINE:: x86_64
+     TRACE_SYSPAGE_LEN:: 2440
+ -- KERNEL EVENTS --
+t:0x00002710 CPU:00 THREAD          :THREADY           pid:20 tid:1
+t:0x00002af8 CPU:00 THREAD          :THRUNNING         pid:20 tid:1
+t:0x00007530 CPU:01 THREAD          :THREADY           pid:20 tid:2
+t:0x00007d00 CPU:01 THREAD          :THRUNNING         pid:20 tid:2
+t:0x0000c350 CPU:00 THREAD          :THREADY           pid:21 tid:1
+t:0x0000cf08 CPU:00 THREAD          :THRUNNING         pid:21 tid:1
+t:0x00011170 CPU:01 THREAD          :THREADY           pid:20 tid:1
+t:0x00012110 CPU:01 THREAD          :THRUNNING         pid:20 tid:1
+t:0x00015f90 CPU:00 THREAD          :THREADY           pid:20 tid:2
+t:0x00017318 CPU:00 THREAD          :THRUNNING         pid:20 tid:2
+t:0x0001adb0 CPU:01 THREAD          :THREADY           pid:21 tid:1
+t:0x0001c520 CPU:01 THREAD          :THRUNNING         pid:21 tid:1
+t:0x0001fbd0 CPU:00 THREAD          :THREADY           pid:20 tid:1
+t:0x00021728 CPU:00 THREAD          :THRUNNING         pid:20 tid:1
+t:0x000249f0 CPU:01 THREAD          :THREADY           pid:20 tid:2
+t:0x00026930 CPU:01 THREAD          :THRUNNING         pid:20 tid:2
+t:0x00029810 CPU:00 THREAD          :THREADY           pid:21 tid:1
+t:0x0002bb38 CPU:00 THREAD          :THRUNNING         pid:21 tid:1
+t:0x0002e630 CPU:01 THREAD          :THREADY           pid:20 tid:1
+t:0x00030d40 CPU:01 THREAD          :THRUNNING         pid:20 tid:1
+t:0x00033450 CPU:00 THREAD          :THREADY           pid:20 tid:2
+t:0x001a17b0 CPU:00 THREAD          :THRUNNING         pid:20 tid:2

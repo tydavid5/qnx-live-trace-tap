@@ -1,0 +1,9 @@
+licence-private.txt
+__pycache__/
+*.pyc
+build/
+*.sym
+*.efi
+*.fd
+*.sock
+*.log

@@ -1,0 +1,129 @@
+#!/usr/bin/expect -f
+# drive-console.exp - drive the QNX target serial console for Live Trace Tap.
+#
+# Connects to the QEMU serial socket, starts live tracing on the target,
+# runs the demo workload, stops tracing, and logs the whole serial
+# session (which carries the traceprinter text) to a capture file on
+# the host. The host then extracts the trace lines from the capture
+# and feeds them to the Live Trace Tap parser.
+#
+# Usage: ./target/drive-console.exp [seconds]   # default 20
+# The QEMU guest must already be running (see target/deploy.sh) with
+# the serial console on build/serial.sock.
+#
+# Written 2026-11-13 for the first real QNX run. The shell prompt on
+# the target is the root ksh '#' prompt; boot messages printed before
+# the first client connects are lost (QEMU discards serial output
+# with no client attached), so this driver does not wait for them.
+
+set seconds [lindex $argv 0]
+if {$seconds eq ""} { set seconds 20 }
+
+set project_dir [file dirname [file dirname [file normalize $argv0]]]
+set build_dir [file join $project_dir build]
+set sock [file join $build_dir serial.sock]
+set capture [file join $build_dir serial-capture.log]
+
+if {![file exists $sock]} {
+    send_user "drive-console.exp: serial socket not found: $sock\n"
+    send_user "  Start QEMU first: ./target/deploy.sh $seconds\n"
+    exit 2
+}
+
+# Log every byte of the serial session to the capture file.
+log_file -a $capture
+set timeout 300
+
+spawn socat - UNIX-CONNECT:$sock
+
+# Wait for the boot banner and the root ksh prompt, in either order.
+# (The Welcome line is printed by a background ksh and sometimes
+# never reaches the serial port, so the prompt alone is enough.)
+expect {
+    -re {Welcome to QNX} {
+        send_user "drive-console.exp: QNX boot banner seen\n"
+        exp_continue
+    }
+    -re {[#$] $} {
+        send_user "drive-console.exp: shell prompt seen\n"
+    }
+    timeout {
+        send_user "drive-console.exp: no shell prompt in 300s, giving up\n"
+        exit 3
+    }
+}
+
+# Start live tracing; the script backgrounds tracelogger and
+# returns at once (the .kev file is the capture, printed later).
+send "sh /proc/boot/start-trace.sh\r"
+expect {
+    -re {tracing started} {
+        send_user "drive-console.exp: tracing started\n"
+    }
+    timeout {
+        send_user "drive-console.exp: no confirmation after starting trace\n"
+        exit 3
+    }
+}
+expect {
+    -re {[#$] $} {}
+    timeout {}
+}
+
+# Run the demo workload. Its stdout lands in the capture file.
+send "/proc/boot/workload $seconds\r"
+expect {
+    -re {workload: done} {
+        send_user "drive-console.exp: workload finished\n"
+    }
+    timeout {
+        send_user "drive-console.exp: workload did not finish in time\n"
+    }
+}
+
+# Stop capturing and print the trace. traceprinter's text floods
+# the 115200-baud serial link, so this step is slow by design;
+# the flood itself is the capture, saved in the capture file.
+# A full 20 s capture with all event classes is tens of MB and
+# takes well over 300 s to print, so this step gets a 900 s timeout.
+send "sh /proc/boot/start-trace.sh print\r"
+set timeout 900
+expect {
+    -re {trace printed} {
+        send_user "drive-console.exp: trace printed\n"
+    }
+    timeout {
+        send_user "drive-console.exp: trace print did not finish in time\n"
+    }
+}
+set timeout 300
+expect {
+    -re {[#$] $} {}
+    timeout {}
+}
+
+# Stop tracing and confirm the shell is still responsive.
+send "sh /proc/boot/start-trace.sh stop\r"
+expect {
+    -re {tracing stopped} {
+        send_user "drive-console.exp: tracing stopped\n"
+    }
+    timeout {
+        send_user "drive-console.exp: stop-trace gave no confirmation\n"
+    }
+}
+expect {
+    -re {[#$] $} {}
+    timeout {}
+}
+
+send "echo DRIVER_DONE\r"
+expect {
+    -re {DRIVER_DONE} {
+        send_user "drive-console.exp: done, capture at $capture\n"
+    }
+    timeout {
+        send_user "drive-console.exp: done (no final echo)\n"
+    }
+}
+exit 0

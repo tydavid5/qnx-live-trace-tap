@@ -1,0 +1,124 @@
+#!/usr/bin/expect -f
+# drive-stream.exp - drive the QNX target serial console for the
+# Live Trace Tap live-streaming test.
+#
+# Connects to the QEMU serial socket, starts the RAM-disk FIFO
+# stream (target/stream-test.sh), runs the demo workload, and checks
+# WHILE the workload runs whether trace text is already arriving in
+# the capture (that is the live-streaming proof: lines present before
+# "workload: done"). Logs the whole serial session to
+# build/stream-capture.log on the host.
+#
+# Usage: ./target/drive-stream.exp [seconds]   # default 10
+# The QEMU guest must already be running (see target/deploy.sh) with
+# the serial console on build/serial.sock. The boot image must
+# contain stream-test.sh and mkqnx6fs (deploy.sh adds both).
+
+set seconds [lindex $argv 0]
+if {$seconds eq ""} { set seconds 10 }
+
+set project_dir [file dirname [file dirname [file normalize $argv0]]]
+set build_dir [file join $project_dir build]
+set sock [file join $build_dir serial.sock]
+set capture [file join $build_dir stream-capture.log]
+
+if {![file exists $sock]} {
+    send_user "drive-stream.exp: serial socket not found: $sock\n"
+    send_user "  Start QEMU first: ./target/deploy.sh $seconds\n"
+    exit 2
+}
+
+log_file -a $capture
+set timeout 300
+
+spawn socat - UNIX-CONNECT:$sock
+
+expect {
+    -re {Welcome to QNX} {
+        send_user "drive-stream.exp: QNX boot banner seen\n"
+        exp_continue
+    }
+    -re {[#$] $} {
+        send_user "drive-stream.exp: shell prompt seen\n"
+    }
+    timeout {
+        send_user "drive-stream.exp: no shell prompt in 300s, giving up\n"
+        exit 3
+    }
+}
+
+# Start the RAM-disk FIFO stream.
+send "sh /proc/boot/stream-test.sh start\r"
+expect {
+    -re {stream started} {
+        send_user "drive-stream.exp: stream started\n"
+    }
+    -re {stream-test.sh: .*} {
+        send_user "drive-stream.exp: stream start FAILED\n"
+        exit 3
+    }
+    timeout {
+        send_user "drive-stream.exp: no confirmation after stream start\n"
+        exit 3
+    }
+}
+expect {
+    -re {[#$] $} {}
+    timeout {}
+}
+
+# Run the workload. While it runs, poll the capture file every 5 s:
+# any t:0x lines present before "workload: done" proves the text is
+# streaming live, not printed after the run.
+# NOTE: grep -c exits 1 (and exec raises) when the count is 0, and
+# the caught value is then the string "0\nchild process exited
+# abnormally", which compares > 0 as a string and faked live_seen=1
+# in the 2026-11-13 run. Extract the leading digits explicitly so a
+# zero count stays zero.
+send "/proc/boot/workload $seconds\r"
+set timeout 5
+set live_seen 0
+set live_count 0
+expect {
+    -re {workload: done} {
+        send_user "drive-stream.exp: workload finished (live lines seen during run: $live_count)\n"
+    }
+    timeout {
+        catch {exec grep -a -c "^t:0x" $capture} raw
+        if {![regexp {^(\d+)} $raw -> n]} { set n 0 }
+        send_user "drive-stream.exp: live check: $n trace lines in capture while workload runs\n"
+        if {$n > 0} {
+            set live_seen 1
+            set live_count $n
+        }
+        exp_continue
+    }
+}
+
+# Give the stream a moment to drain, then stop it.
+sleep 5
+send "sh /proc/boot/stream-test.sh stop\r"
+set timeout 120
+expect {
+    -re {stream stopped} {
+        send_user "drive-stream.exp: stream stopped (live_seen=$live_seen)\n"
+    }
+    timeout {
+        send_user "drive-stream.exp: stop gave no confirmation (live_seen=$live_seen)\n"
+    }
+}
+expect {
+    -re {[#$] $} {}
+    timeout {}
+}
+
+send "echo STREAM_DONE\r"
+expect {
+    -re {STREAM_DONE} {
+        send_user "drive-stream.exp: done, capture at $capture (live_seen=$live_seen)\n"
+    }
+    timeout {
+        send_user "drive-stream.exp: done (no final echo, live_seen=$live_seen)\n"
+    }
+}
+exit 0
