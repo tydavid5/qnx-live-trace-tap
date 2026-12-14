@@ -3,125 +3,194 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Live Trace Tap, QNX dispatch latency, live</title>
+<title>Live Trace Tap, QNX dispatch latency from a captured kernel trace</title>
+<meta name="description" content="Thread dispatch latency from a real QNX 8.0 kernel trace capture: 816,668 events, 171,373 dispatch samples, p50 21.04 us, p95 170.24 us, p99 615.13 us. Bounded capture, not a live stream.">
 <style>
+  * { box-sizing: border-box; }
   body { font-family: system-ui, -apple-system, sans-serif; margin: 0;
          background: #0f172a; color: #e2e8f0; }
-  header { padding: 16px 20px; background: #1e293b; }
-  h1 { margin: 0; font-size: 20px; }
-  .sub { color: #94a3b8; font-size: 13px; margin-top: 4px; }
-  #mode { display: inline-block; padding: 2px 8px; border-radius: 999px;
-          font-size: 12px; font-weight: 700; margin-left: 8px; }
-  #mode.live { background: #166534; color: #bbf7d0; }
+  header { padding: 20px; background: #1e293b; }
+  .wrap { max-width: 960px; margin: 0 auto; }
+  h1 { margin: 0; font-size: 24px; letter-spacing: -0.02em; }
+  .sub { color: #94a3b8; font-size: 14px; margin-top: 6px; line-height: 1.5; }
+  #mode { display: inline-block; padding: 2px 10px; border-radius: 999px;
+          font-size: 12px; font-weight: 700; margin-left: 8px; vertical-align: 3px;
+          background: #1d4ed8; color: #dbeafe; }
   #mode.synthetic { background: #92400e; color: #fde68a; }
   main { padding: 20px; max-width: 960px; margin: 0 auto; }
-  .cards { display: grid; grid-template-columns: repeat(4, 1fr); gap: 12px; }
-  .card { background: #1e293b; border-radius: 10px; padding: 14px; }
-  .card .label { font-size: 12px; color: #94a3b8; text-transform: uppercase; }
-  .card .value { font-size: 28px; font-weight: 700; margin-top: 4px; }
-  .card .unit { font-size: 13px; color: #94a3b8; }
-  table { width: 100%; border-collapse: collapse; margin-top: 20px;
-          background: #1e293b; border-radius: 10px; overflow: hidden; }
-  th, td { padding: 10px 12px; text-align: right; }
+  .cards { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; }
+  .card { background: #1e293b; border-radius: 10px; padding: 14px; min-width: 0; }
+  .card .label { font-size: 12px; color: #94a3b8; text-transform: uppercase;
+                 letter-spacing: 0.06em; }
+  .card .value { font-size: 28px; font-weight: 700; margin-top: 4px;
+                 font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+  .card .unit { font-size: 13px; color: #94a3b8; font-weight: 400; }
+  .tablewrap { overflow-x: auto; margin-top: 12px; border-radius: 10px; }
+  table { width: 100%; border-collapse: collapse; background: #1e293b;
+          font-variant-numeric: tabular-nums; }
+  th, td { padding: 10px 12px; text-align: right; white-space: nowrap; }
   th:first-child, td:first-child { text-align: left; }
   th { background: #334155; font-size: 12px; text-transform: uppercase;
        color: #cbd5e1; }
   tr.breach td { color: #fca5a5; font-weight: 700; }
-  h2 { margin-top: 28px; font-size: 16px; }
-  #status { font-size: 13px; color: #94a3b8; margin-top: 8px; }
-  #breaches { list-style: none; padding: 0; }
+  h2 { margin: 28px 0 0; font-size: 16px; }
+  #status { font-size: 13px; color: #94a3b8; margin-top: 12px; line-height: 1.6; }
+  #breaches { list-style: none; padding: 0; margin: 12px 0 0; }
   #breaches li { background: #450a0a; border: 1px solid #7f1d1d;
                  border-radius: 8px; padding: 8px 12px; margin: 6px 0;
-                 font-size: 14px; }
-  .note { font-size: 12px; color: #94a3b8; margin-top: 24px; line-height: 1.5; }
-  @media (max-width: 640px) { .cards { grid-template-columns: 1fr 1fr; } }
+                 font-size: 14px; font-variant-numeric: tabular-nums; }
+  .note { font-size: 13px; color: #94a3b8; margin-top: 24px; line-height: 1.6; }
+  .note a { color: #7dd3fc; }
+  button { margin-top: 12px; background: #1e293b; color: #e2e8f0;
+           border: 1px solid #475569; border-radius: 8px; padding: 10px 16px;
+           font-size: 14px; cursor: pointer; min-height: 44px; }
+  button:hover, button:focus-visible { background: #334155; outline: 2px solid #38bdf8; }
+  @media (max-width: 640px) {
+    .cards { grid-template-columns: 1fr 1fr; }
+    .card .value { font-size: 22px; }
+    h1 { font-size: 20px; }
+    main, header { padding: 16px; }
+  }
 </style>
 </head>
 <body>
-<header>
-  <h1>Live Trace Tap <span id="mode" class="live">LIVE</span></h1>
-  <div class="sub">QNX 8.0 kernel trace, thread dispatch latency as it happens.
-    Source: <span id="source">traceprinter text stream</span></div>
-</header>
+<header><div class="wrap">
+  <h1>Live Trace Tap <span id="mode">CAPTURED DATA</span></h1>
+  <div class="sub">Why was a QNX thread late? Thread dispatch latency from a real
+    QNX 8.0 kernel trace captured on a QEMU target. This page shows a
+    <strong>bounded capture</strong> parsed after the run, not a live stream.
+    Source: <span id="source">clean capture, 2026-11-13, TCG-emulated target, so
+    absolute values reflect emulation, not real hardware</span>.</div>
+</div></header>
 <main>
   <div class="cards">
     <div class="card"><div class="label">Events parsed</div>
-      <div class="value" id="events">0</div></div>
+      <div class="value" id="events">-</div></div>
+    <div class="card"><div class="label">Dispatch samples</div>
+      <div class="value" id="samples">-</div></div>
+    <div class="card"><div class="label">Breaches over 1,000 us</div>
+      <div class="value" id="breachcount">-</div></div>
     <div class="card"><div class="label">p50 latency</div>
       <div class="value"><span id="p50">-</span> <span class="unit">us</span></div></div>
     <div class="card"><div class="label">p95 latency</div>
       <div class="value"><span id="p95">-</span> <span class="unit">us</span></div></div>
-    <div class="card"><div class="label">Max latency</div>
-      <div class="value"><span id="max">-</span> <span class="unit">us</span></div></div>
+    <div class="card"><div class="label">p99 latency</div>
+      <div class="value"><span id="p99">-</span> <span class="unit">us</span></div></div>
   </div>
-  <div id="status">Connecting to the live stream...</div>
+  <div id="status"></div>
 
-  <h2>Per-thread dispatch latency (us)</h2>
-  <table>
+  <h2>Per-thread dispatch latency (us), busiest threads first</h2>
+  <div class="tablewrap"><table>
     <thead><tr><th>Thread (pid:tid)</th><th>Count</th><th>p50</th>
       <th>p95</th><th>p99</th><th>Max</th></tr></thead>
-    <tbody id="threads"><tr><td colspan="6">No samples yet.</td></tr></tbody>
-  </table>
+    <tbody id="threads"></tbody>
+  </table></div>
+  <button id="toggleThreads" type="button">Show all threads</button>
 
   <h2>Breaches over threshold (<span id="threshold">1000</span> us)</h2>
-  <ul id="breaches"><li>No breaches so far.</li></ul>
+  <div class="sub" id="breachnote"></div>
+  <ul id="breaches"></ul>
 
-  <p class="note">Honest labels: a dispatch-latency breach is a diagnostic
-  signal, not proof of a missed application deadline. A mutex wait is a
-  signal only, not proof of priority inversion. When the mode badge says
-  SYNTHETIC DEMO, the numbers come from a labelled synthetic trace, not
-  from a real QNX target.</p>
+  <p class="note">Honest labels: this is captured data from one bounded run,
+  not a live stream. Live streaming through traceprinter was tested end to end
+  and does not work, because the traceparser library cannot parse a pipe.
+  A dispatch-latency breach is a diagnostic signal, not proof of a missed
+  application deadline. A mutex wait is a signal only, not proof of priority
+  inversion. Latencies are from a TCG-emulated QNX target, not real hardware.
+  Code, parser, deploy helper and full test record:
+  <a href="https://github.com/tydavid5/qnx-live-trace-tap">github.com/tydavid5/qnx-live-trace-tap</a>.</p>
 </main>
 <script>
-  var es = new EventSource('/events');
-  var statusEl = document.getElementById('status');
-  es.onopen = function () { statusEl.textContent = 'Stream connected.'; };
-  es.onerror = function () { statusEl.textContent = 'Stream disconnected, retrying...'; };
-  es.onmessage = function (ev) {
-    var s = JSON.parse(ev.data);
+  var CAPTURED = {"mode":"captured","events_parsed":816668,"lines_unparsed":1,"threshold_us":1000.0,"breach_count":1126,"unpaired_running":12998,"stale_ready_dropped":84,"dispatch_us":{"count":171373,"min_us":0.92,"max_us":46683.56,"mean_us":62.22,"p50_us":21.04,"p95_us":170.24,"p99_us":615.13},"mutex_wait_us":{"count":14507,"min_us":1.53,"max_us":33311.25,"mean_us":1349.85,"p50_us":925.07,"p95_us":6846.7,"p99_us":9963.15},"per_thread_us":{"1:1":{"count":23541,"min_us":1.69,"max_us":46683.56,"mean_us":159.74,"p50_us":77.72,"p95_us":401.33,"p99_us":2040.12},"1:2":{"count":24119,"min_us":1.88,"max_us":23396.79,"mean_us":150.38,"p50_us":77.17,"p95_us":338.78,"p99_us":1833.27},"1:3":{"count":13006,"min_us":3.25,"max_us":1869.9,"mean_us":12.96,"p50_us":9.4,"p95_us":26.78,"p99_us":45.28},"1:4":{"count":13362,"min_us":3.37,"max_us":2311.57,"mean_us":12.25,"p50_us":8.84,"p95_us":26.36,"p99_us":45.56},"1:5":{"count":14595,"min_us":4.24,"max_us":2319.03,"mean_us":17.66,"p50_us":13.54,"p95_us":38.22,"p99_us":61.77},"1:6":{"count":14574,"min_us":4.72,"max_us":2114.42,"mean_us":17.6,"p50_us":13.25,"p95_us":38.0,"p99_us":63.38},"1:9":{"count":446,"min_us":2.0,"max_us":721.62,"mean_us":82.96,"p50_us":61.81,"p95_us":229.76,"p99_us":425.46},"1:14":{"count":111,"min_us":2.49,"max_us":680.04,"mean_us":68.55,"p50_us":42.97,"p95_us":204.26,"p99_us":326.25},"1:15":{"count":572,"min_us":1.73,"max_us":1691.14,"mean_us":94.05,"p50_us":60.67,"p95_us":234.71,"p99_us":853.11},"1:16":{"count":70,"min_us":2.83,"max_us":3391.83,"mean_us":104.73,"p50_us":42.35,"p95_us":173.44,"p99_us":3391.83},"3:1":{"count":14,"min_us":3.36,"max_us":162.19,"mean_us":46.97,"p50_us":34.01,"p95_us":162.19,"p99_us":162.19},"20488:2":{"count":5,"min_us":16.92,"max_us":105.55,"mean_us":62.42,"p50_us":55.48,"p95_us":105.55,"p99_us":105.55},"24586:1":{"count":75,"min_us":2.18,"max_us":2065.0,"mean_us":136.78,"p50_us":39.04,"p95_us":1178.53,"p99_us":2065.0},"24586:2":{"count":11,"min_us":19.5,"max_us":1041.34,"mean_us":137.4,"p50_us":31.36,"p95_us":1041.34,"p99_us":1041.34},"49164:2":{"count":20,"min_us":3.27,"max_us":103.77,"mean_us":30.38,"p50_us":22.45,"p95_us":85.0,"p99_us":103.77},"81931:5":{"count":33,"min_us":5.01,"max_us":590.91,"mean_us":73.62,"p50_us":27.54,"p95_us":397.53,"p99_us":590.91},"81931:7":{"count":304,"min_us":2.2,"max_us":691.24,"mean_us":46.81,"p50_us":26.78,"p95_us":141.41,"p99_us":225.37},"81931:9":{"count":52,"min_us":8.17,"max_us":916.96,"mean_us":90.65,"p50_us":36.62,"p95_us":657.6,"p99_us":916.96},"81931:10":{"count":18,"min_us":13.98,"max_us":814.42,"mean_us":115.9,"p50_us":45.92,"p95_us":814.42,"p99_us":814.42},"81931:11":{"count":11,"min_us":4.5,"max_us":237.72,"mean_us":44.21,"p50_us":17.21,"p95_us":237.72,"p99_us":237.72},"163854:11":{"count":3,"min_us":46.44,"max_us":99.76,"mean_us":67.7,"p50_us":56.91,"p95_us":99.76,"p99_us":99.76},"163854:15":{"count":522,"min_us":3.03,"max_us":1291.14,"mean_us":57.97,"p50_us":30.27,"p95_us":175.29,"p99_us":295.36},"163854:16":{"count":47,"min_us":5.93,"max_us":2083.85,"mean_us":100.88,"p50_us":26.81,"p95_us":278.63,"p99_us":2083.85},"163854:20":{"count":351,"min_us":1.91,"max_us":2022.12,"mean_us":72.33,"p50_us":55.58,"p95_us":160.22,"p99_us":312.08},"163854:23":{"count":22,"min_us":5.08,"max_us":391.38,"mean_us":82.27,"p50_us":51.19,"p95_us":172.94,"p99_us":391.38},"163854:24":{"count":25,"min_us":3.94,"max_us":20.05,"mean_us":11.93,"p50_us":11.96,"p95_us":15.41,"p99_us":20.05},"163854:25":{"count":35,"min_us":4.93,"max_us":734.04,"mean_us":105.7,"p50_us":60.33,"p95_us":379.93,"p99_us":734.04},"163854:34":{"count":331,"min_us":3.08,"max_us":500.42,"mean_us":43.89,"p50_us":26.47,"p95_us":152.01,"p99_us":393.84},"163854:35":{"count":27,"min_us":5.8,"max_us":732.55,"mean_us":130.09,"p50_us":82.09,"p95_us":308.07,"p99_us":732.55},"163854:37":{"count":48,"min_us":5.69,"max_us":502.39,"mean_us":76.03,"p50_us":52.15,"p95_us":190.79,"p99_us":502.39},"163858:1":{"count":4,"min_us":29.61,"max_us":258.63,"mean_us":109.47,"p50_us":30.23,"p95_us":258.63,"p99_us":258.63},"368659:1":{"count":528,"min_us":2.48,"max_us":974.8,"mean_us":41.41,"p50_us":18.21,"p95_us":162.97,"p99_us":299.71},"368660:1":{"count":106,"min_us":4.71,"max_us":2742.89,"mean_us":85.23,"p50_us":35.72,"p95_us":264.27,"p99_us":630.55},"417813:1":{"count":6,"min_us":18.03,"max_us":104.62,"mean_us":53.98,"p50_us":39.23,"p95_us":104.62,"p99_us":104.62},"442391:1":{"count":1479,"min_us":2.43,"max_us":994.9,"mean_us":60.21,"p50_us":43.97,"p95_us":154.9,"p99_us":339.59},"442391:2":{"count":1,"min_us":33.66,"max_us":33.66,"mean_us":33.66,"p50_us":33.66,"p95_us":33.66,"p99_us":33.66},"442391:3":{"count":519,"min_us":3.12,"max_us":5721.77,"mean_us":139.06,"p50_us":54.36,"p95_us":470.27,"p99_us":2028.95},"442391:4":{"count":539,"min_us":3.14,"max_us":2436.23,"mean_us":96.81,"p50_us":50.96,"p95_us":299.12,"p99_us":952.81},"450582:1":{"count":17,"min_us":4.24,"max_us":1062.54,"mean_us":124.43,"p50_us":49.01,"p95_us":1062.54,"p99_us":1062.54},"450582:2":{"count":16193,"min_us":0.92,"max_us":2538.87,"mean_us":37.1,"p50_us":25.1,"p95_us":94.18,"p99_us":199.78},"450582:3":{"count":15158,"min_us":1.54,"max_us":3198.64,"mean_us":32.85,"p50_us":24.07,"p95_us":75.73,"p99_us":156.98},"450582:4":{"count":11600,"min_us":1.61,"max_us":20058.3,"mean_us":29.65,"p50_us":22.12,"p95_us":60.38,"p99_us":112.44},"450582:5":{"count":12680,"min_us":1.77,"max_us":2839.83,"mean_us":22.06,"p50_us":17.59,"p95_us":43.96,"p99_us":73.75},"450582:6":{"count":1665,"min_us":1.69,"max_us":3352.23,"mean_us":43.01,"p50_us":29.95,"p95_us":102.06,"p99_us":248.72},"458773:1":{"count":177,"min_us":2.53,"max_us":400.51,"mean_us":43.38,"p50_us":20.42,"p95_us":155.22,"p99_us":262.08},"458776:1":{"count":22,"min_us":6.73,"max_us":63.79,"mean_us":16.05,"p50_us":11.68,"p95_us":28.06,"p99_us":63.79},"466965:1":{"count":168,"min_us":2.99,"max_us":286.17,"mean_us":35.41,"p50_us":18.48,"p95_us":137.85,"p99_us":204.06},"466968:1":{"count":26,"min_us":6.93,"max_us":48.01,"mean_us":17.79,"p50_us":14.77,"p95_us":40.53,"p99_us":48.01},"475157:1":{"count":173,"min_us":3.17,"max_us":122.83,"mean_us":26.74,"p50_us":18.85,"p95_us":77.53,"p99_us":121.8},"475160:1":{"count":25,"min_us":9.08,"max_us":57.4,"mean_us":15.08,"p50_us":12.39,"p95_us":22.68,"p99_us":57.4},"483349:1":{"count":167,"min_us":2.59,"max_us":578.32,"mean_us":34.36,"p50_us":18.61,"p95_us":118.08,"p99_us":175.96},"483352:1":{"count":29,"min_us":7.87,"max_us":140.36,"mean_us":24.95,"p50_us":15.54,"p95_us":98.88,"p99_us":140.36},"491541:1":{"count":153,"min_us":2.54,"max_us":169.16,"mean_us":30.52,"p50_us":19.21,"p95_us":104.2,"p99_us":161.41},"491544:1":{"count":25,"min_us":7.9,"max_us":32.74,"mean_us":15.56,"p50_us":11.54,"p95_us":32.51,"p99_us":32.74},"499733:1":{"count":180,"min_us":2.84,"max_us":295.33,"mean_us":38.7,"p50_us":21.91,"p95_us":125.62,"p99_us":254.6},"499736:1":{"count":24,"min_us":4.8,"max_us":92.08,"mean_us":21.71,"p50_us":14.75,"p95_us":52.67,"p99_us":92.08},"507925:1":{"count":173,"min_us":3.37,"max_us":240.34,"mean_us":45.66,"p50_us":30.71,"p95_us":140.45,"p99_us":226.93},"507928:1":{"count":27,"min_us":9.25,"max_us":111.04,"mean_us":22.31,"p50_us":13.6,"p95_us":62.52,"p99_us":111.04},"516117:1":{"count":177,"min_us":2.38,"max_us":234.88,"mean_us":40.35,"p50_us":25.46,"p95_us":133.41,"p99_us":217.37},"516120:1":{"count":27,"min_us":8.69,"max_us":591.42,"mean_us":64.82,"p50_us":26.8,"p95_us":353.14,"p99_us":591.42},"524309:1":{"count":166,"min_us":2.26,"max_us":227.97,"mean_us":32.45,"p50_us":19.23,"p95_us":120.81,"p99_us":177.37},"524312:1":{"count":25,"min_us":9.6,"max_us":130.22,"mean_us":19.0,"p50_us":11.78,"p95_us":28.98,"p99_us":130.22},"532501:1":{"count":156,"min_us":4.57,"max_us":210.82,"mean_us":32.82,"p50_us":18.83,"p95_us":128.24,"p99_us":207.68},"532504:1":{"count":27,"min_us":9.59,"max_us":147.39,"mean_us":21.87,"p50_us":14.54,"p95_us":32.78,"p99_us":147.39},"540693:1":{"count":172,"min_us":2.67,"max_us":167.74,"mean_us":31.94,"p50_us":19.87,"p95_us":118.04,"p99_us":152.82},"540696:1":{"count":22,"min_us":6.12,"max_us":157.4,"mean_us":21.5,"p50_us":11.8,"p95_us":36.95,"p99_us":157.4},"548885:1":{"count":180,"min_us":2.87,"max_us":1292.97,"mean_us":52.88,"p50_us":19.71,"p95_us":163.55,"p99_us":532.39},"548888:1":{"count":25,"min_us":8.93,"max_us":61.57,"mean_us":15.11,"p50_us":11.02,"p95_us":30.82,"p99_us":61.57},"557077:1":{"count":175,"min_us":1.72,"max_us":357.18,"mean_us":36.44,"p50_us":18.9,"p95_us":137.04,"p99_us":209.41},"557080:1":{"count":26,"min_us":2.9,"max_us":220.54,"mean_us":31.72,"p50_us":13.64,"p95_us":114.2,"p99_us":220.54},"565269:1":{"count":164,"min_us":2.12,"max_us":175.73,"mean_us":27.08,"p50_us":15.9,"p95_us":91.05,"p99_us":168.16},"565272:1":{"count":26,"min_us":9.63,"max_us":79.54,"mean_us":17.62,"p50_us":12.31,"p95_us":37.88,"p99_us":79.54},"573461:1":{"count":154,"min_us":2.63,"max_us":188.43,"mean_us":32.07,"p50_us":18.66,"p95_us":114.84,"p99_us":177.13},"573464:1":{"count":26,"min_us":3.14,"max_us":139.84,"mean_us":24.21,"p50_us":13.55,"p95_us":53.17,"p99_us":139.84},"581653:1":{"count":173,"min_us":2.18,"max_us":264.98,"mean_us":37.45,"p50_us":21.93,"p95_us":135.09,"p99_us":211.46},"581656:1":{"count":23,"min_us":8.13,"max_us":113.35,"mean_us":24.86,"p50_us":16.39,"p95_us":62.28,"p99_us":113.35},"589845:1":{"count":174,"min_us":2.19,"max_us":276.88,"mean_us":37.86,"p50_us":21.96,"p95_us":127.07,"p99_us":247.92},"589848:1":{"count":25,"min_us":10.69,"max_us":84.91,"mean_us":23.04,"p50_us":18.76,"p95_us":47.88,"p99_us":84.91},"598037:1":{"count":168,"min_us":2.48,"max_us":175.02,"mean_us":30.73,"p50_us":18.99,"p95_us":115.75,"p99_us":140.69},"598040:1":{"count":25,"min_us":9.45,"max_us":48.81,"mean_us":15.8,"p50_us":12.41,"p95_us":28.37,"p99_us":48.81},"606229:1":{"count":168,"min_us":2.9,"max_us":231.95,"mean_us":31.07,"p50_us":17.89,"p95_us":104.37,"p99_us":135.37},"606232:1":{"count":26,"min_us":9.75,"max_us":138.38,"mean_us":23.21,"p50_us":12.57,"p95_us":55.51,"p99_us":138.38},"614421:1":{"count":154,"min_us":2.48,"max_us":251.32,"mean_us":29.24,"p50_us":16.99,"p95_us":100.84,"p99_us":160.96},"614424:1":{"count":26,"min_us":9.56,"max_us":157.96,"mean_us":25.57,"p50_us":17.29,"p95_us":80.28,"p99_us":157.96},"630803:1":{"count":187,"min_us":2.59,"max_us":883.65,"mean_us":63.79,"p50_us":33.71,"p95_us":234.83,"p99_us":676.43},"630805:1":{"count":29,"min_us":6.96,"max_us":672.25,"mean_us":70.57,"p50_us":13.73,"p95_us":482.85,"p99_us":672.25},"634901:1":{"count":185,"min_us":3.17,"max_us":429.1,"mean_us":26.15,"p50_us":15.27,"p95_us":66.82,"p99_us":314.12},"634902:1":{"count":25,"min_us":9.21,"max_us":85.4,"mean_us":23.4,"p50_us":16.88,"p95_us":49.85,"p99_us":85.4},"643093:1":{"count":199,"min_us":1.9,"max_us":283.91,"mean_us":22.58,"p50_us":13.75,"p95_us":61.12,"p99_us":187.51},"643094:1":{"count":24,"min_us":9.31,"max_us":57.26,"mean_us":17.96,"p50_us":12.82,"p95_us":54.99,"p99_us":57.26}},"breaches":[{"pid":1,"tid":1,"latency_us":24016.77},{"pid":1,"tid":2,"latency_us":5798.1},{"pid":1,"tid":1,"latency_us":6528.15},{"pid":1,"tid":2,"latency_us":5466.29},{"pid":1,"tid":2,"latency_us":1154.26},{"pid":1,"tid":1,"latency_us":9065.96},{"pid":1,"tid":2,"latency_us":8479.38},{"pid":1,"tid":1,"latency_us":3027.76},{"pid":1,"tid":2,"latency_us":4223.45},{"pid":1,"tid":2,"latency_us":17120.02},{"pid":1,"tid":1,"latency_us":46683.56},{"pid":1,"tid":2,"latency_us":2638.11},{"pid":1,"tid":1,"latency_us":4946.66},{"pid":1,"tid":1,"latency_us":9476.31},{"pid":1,"tid":2,"latency_us":1426.83},{"pid":1,"tid":2,"latency_us":5780.42},{"pid":1,"tid":1,"latency_us":20688.57},{"pid":1,"tid":2,"latency_us":6021.68},{"pid":1,"tid":1,"latency_us":5076.68},{"pid":1,"tid":1,"latency_us":1424.1}]};
+  var showAll = false;
+  var current = CAPTURED;
+
+  function fmt(v) {
+    if (v === null || v === undefined) return '-';
+    return Number(v).toLocaleString('en-US', {maximumFractionDigits: 2});
+  }
+  function int(v) { return Number(v).toLocaleString('en-US'); }
+
+  function render(s) {
+    current = s;
     var mode = document.getElementById('mode');
     if (s.mode === 'synthetic') {
       mode.textContent = 'SYNTHETIC DEMO';
       mode.className = 'synthetic';
-      document.getElementById('source').textContent = 'bundled synthetic trace (labelled, not a real QNX capture)';
+      document.getElementById('source').textContent =
+        'bundled synthetic trace (labelled, not a real QNX capture)';
     } else {
-      mode.textContent = 'LIVE';
-      mode.className = 'live';
+      mode.textContent = 'CAPTURED DATA';
+      mode.className = '';
     }
-    document.getElementById('threshold').textContent = s.threshold_us;
-    document.getElementById('events').textContent = s.events_parsed;
     var d = s.dispatch_us;
+    document.getElementById('threshold').textContent = fmt(s.threshold_us);
+    document.getElementById('events').textContent = int(s.events_parsed);
+    document.getElementById('samples').textContent = int(d.count);
+    document.getElementById('breachcount').textContent =
+      int(s.breach_count !== undefined ? s.breach_count : s.breaches.length);
     document.getElementById('p50').textContent = fmt(d.p50_us);
     document.getElementById('p95').textContent = fmt(d.p95_us);
-    document.getElementById('max').textContent = fmt(d.max_us);
-    statusEl.textContent = 'Samples: ' + d.count +
-      ' | mutex waits: ' + s.mutex_wait_us.count +
-      ' | unpaired THRUNNING: ' + s.unpaired_running +
-      ' | stale ready dropped: ' + s.stale_ready_dropped +
-      ' | unparsed lines: ' + s.lines_unparsed;
-    var rows = '';
-    Object.keys(s.per_thread_us).sort().forEach(function (key) {
-      var t = s.per_thread_us[key];
-      var cls = (t.max_us !== null && t.max_us > s.threshold_us) ? ' class="breach"' : '';
-      rows += '<tr' + cls + '><td>' + key + '</td><td>' + t.count +
+    document.getElementById('p99').textContent = fmt(d.p99_us);
+    document.getElementById('status').textContent =
+      'Max latency ' + fmt(d.max_us) + ' us | mean ' + fmt(d.mean_us) +
+      ' us | mutex waits: ' + int(s.mutex_wait_us.count) +
+      ' | unpaired THRUNNING: ' + int(s.unpaired_running) +
+      ' | stale ready dropped: ' + int(s.stale_ready_dropped) +
+      ' | unparsed lines: ' + int(s.lines_unparsed);
+    renderThreads();
+    var total = s.breach_count !== undefined ? s.breach_count : s.breaches.length;
+    document.getElementById('breachnote').textContent =
+      int(total) + ' breaches in total. Showing the last ' +
+      s.breaches.length + ' recorded, largest first.';
+    var sorted = s.breaches.slice().sort(function (a, b) {
+      return b.latency_us - a.latency_us;
+    });
+    document.getElementById('breaches').innerHTML = sorted.length === 0
+      ? '<li>No breaches in this capture.</li>'
+      : sorted.map(function (b) {
+          return '<li>pid ' + b.pid + ' tid ' + b.tid + ' waited ' +
+            fmt(b.latency_us) + ' us to be dispatched.</li>';
+        }).join('');
+  }
+
+  function renderThreads() {
+    var keys = Object.keys(current.per_thread_us).sort(function (a, b) {
+      return current.per_thread_us[b].count - current.per_thread_us[a].count;
+    });
+    var shown = showAll ? keys : keys.slice(0, 15);
+    document.getElementById('threads').innerHTML = shown.map(function (key) {
+      var t = current.per_thread_us[key];
+      var cls = (t.max_us !== null && t.max_us > current.threshold_us)
+        ? ' class="breach"' : '';
+      return '<tr' + cls + '><td>' + key + '</td><td>' + int(t.count) +
         '</td><td>' + fmt(t.p50_us) + '</td><td>' + fmt(t.p95_us) +
         '</td><td>' + fmt(t.p99_us) + '</td><td>' + fmt(t.max_us) + '</td></tr>';
-    });
-    document.getElementById('threads').innerHTML =
-      rows || '<tr><td colspan="6">No samples yet.</td></tr>';
-    var bl = document.getElementById('breaches');
-    if (s.breaches.length === 0) {
-      bl.innerHTML = '<li>No breaches so far.</li>';
-    } else {
-      bl.innerHTML = s.breaches.map(function (b) {
-        return '<li>pid ' + b.pid + ' tid ' + b.tid + ' waited ' +
-          fmt(b.latency_us) + ' us to be dispatched.</li>';
-      }).join('');
-    }
-  };
-  function fmt(v) {
-    if (v === null || v === undefined) return '-';
-    return (Math.round(v * 1000) / 1000).toString();
+    }).join('');
+    document.getElementById('toggleThreads').textContent = showAll
+      ? 'Show busiest 15 threads'
+      : 'Show all ' + keys.length + ' threads';
+  }
+
+  document.getElementById('toggleThreads').addEventListener('click', function () {
+    showAll = !showAll;
+    renderThreads();
+  });
+
+  render(CAPTURED);
+
+  // When served by the livetap tool itself, /events streams parser
+  // snapshots as a capture file is parsed. On static hosting that
+  // endpoint does not exist and the captured snapshot above stays.
+  if (window.EventSource && location.protocol.indexOf('http') === 0) {
+    var es = new EventSource('/events');
+    es.onmessage = function (ev) {
+      try {
+        var s = JSON.parse(ev.data);
+        if (s && s.events_parsed > 0) render(s);
+      } catch (e) { /* keep captured snapshot */ }
+    };
+    es.onerror = function () { es.close(); };
   }
 </script>
 </body>

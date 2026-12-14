@@ -7,3 +7,5 @@ build/
 *.fd
 *.sock
 *.log
+click-test/
+.vercel/

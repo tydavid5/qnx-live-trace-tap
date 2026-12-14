@@ -8,7 +8,7 @@ Live Trace Tap is a Linux host tool that captures a kernel trace from a QNX 8.0 
 
 - **Real capture.** On the QNX target, `tracelogger` captures kernel events to the default `.kev` file on `/dev/shmem` and `traceprinter` prints them as text. The text comes back to the host over the QEMU serial link. (The FIFO bridge originally planned does not work: `/dev/shmem` does not support FIFOs, see `TEST_RESULTS.md` section 7.6. A FIFO on `/var` was then tested end to end and traceprinter cannot parse a pipe at all: `TRACEPARSER: function call traceparser() failed, internal error code(16)`, see `TEST_RESULTS.md` section 8.2. The capture that ran is a bounded print after the run; true live streaming needs a custom streaming reader and is not built.)
 - **Streaming parser.** `livetap` reads traceprinter text line by line and pairs `THREADY` to `THRUNNING` for the same (pid, tid). The difference is the dispatch latency: how long a ready thread waited for the CPU. It also records `THMUTEX` to next `THREADY` as a mutex-wait signal.
-- **Dashboard.** A plain HTML/JS page (no build step) served by the tool itself, showing p50/p95/p99/max latency, a per-thread breakdown, and breaches over a configurable threshold, fed by the parser over server-sent events as it works through a capture.
+- **Dashboard.** A plain HTML/JS page (no build step) served by the tool itself, showing p50/p95/p99/max latency, a per-thread breakdown, and breaches over a configurable threshold, fed by the parser over server-sent events as it works through a capture. Hosted copy showing the clean captured run, labelled as captured data, not a live stream: https://qnx-live-trace-tap.vercel.app
 - **Deploy helper.** `target/deploy.sh` builds the demo workload with `qcc`, builds a QEMU boot image with `mkifs` from the BSP's own buildfile, boots it, and starts tracing. One command from a cold start to a traced run.
 
 ## How it is different from the existing entries
@@ -28,7 +28,7 @@ live-streaming path, and the dashboard verified on real data. See
 - Clean complete capture done: 816,668 events parsed, 171,373 dispatch samples, p50 21.04 us, p95 170.24 us, p99 615.13 us, max 46,683.56 us, 1,126 breaches over 1000 us. The trace ends with BUFFER_END, no mid-line cut. The numbers are TCG-emulated, not real hardware.
 - Live streaming TESTED and does NOT work: traceprinter cannot parse a FIFO (`TRACEPARSER: function call traceparser() failed, internal error code(16)`), so the designed live path is a documented dead end. A true live stream needs a custom streaming `.kev` reader or host-side binary parsing, neither built.
 - Dashboard verified on real data: fed the clean trace, `/stats` matches the CLI parser output on every field (0 mismatches), mode live. A server broadcast-throttle bug that stalled the feed on the large trace was found and fixed (measure the throttle from snapshot completion).
-- Not yet done: live streaming (see above), demo video, GitHub repo, Devpost submission (deadline Dec 15, 2026 20:00 WAT).
+- Not yet done: live streaming (see above), demo video, Devpost submission (deadline Dec 15, 2026 20:00 WAT). GitHub repo is live at https://github.com/tydavid5/qnx-live-trace-tap and the dashboard is hosted at https://qnx-live-trace-tap.vercel.app showing the clean capture, labelled captured data.
 
 ## Quick start (host only, no QNX needed)
 
